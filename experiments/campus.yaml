@@ -1,0 +1,67 @@
+# COMPOSE — Campus dataset configuration
+
+dataset: campus
+dataset_path: ./data/campus
+
+# Shared parameters
+batch_size: 1
+cameras: Campus3
+V: 3
+N: 10
+
+# Confidence thresholds
+hedge_conf_thresh: 0.4
+root_min_conf: 0.2
+triangulation_threshold: 0.3
+confidence_threshold: 0.3
+
+# Matching parameters
+score_joint_indices: [-1]
+
+# Hyperedge cue chain (see compose/cues/__init__.py for the schema).
+cues:
+  - kind: geometric
+    name: reprojection
+    score_type: reprojection
+    lam: 0.01
+    pixel_threshold: 4096.0
+
+
+# Video / output
+video_fps: 15
+video_codec: mp4v
+save_video: true
+save_image_interval: 1
+jpeg_quality: 20
+
+# Visualization
+line_thickness: 2
+keypoint_radius: 3
+font_scale: 1.0
+font_thickness: 1
+text_offset_x: 10
+text_offset_y: -10
+unmatched_color: [128, 128, 128]
+
+# ---------------------------------------------------------------------------
+# Split-specific overrides
+# ---------------------------------------------------------------------------
+splits:
+  test:
+    detections_path: ./data/detections/campus_test.pkl
+    interval: 1
+    num_workers: 4
+    J: 17
+    single_hedge_score: 1.0
+    lam: 2.5
+    matching_solver: bp
+    bp_max_iters: 100
+    bp_damping: 0.5
+    bp_convergence_tol: 0.0001
+    bp_extraction: greedy
+    bp_threshold: 0.5
+    bp_temperature: 0.1
+    bp_gpu_extraction: true
+    bp_max_product: true
+    sequences:
+      - test

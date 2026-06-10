@@ -1,0 +1,80 @@
+# COMPOSE — Panoptic dataset configuration
+
+dataset: panoptic
+dataset_path: ./data/panoptic
+
+# Shared parameters
+batch_size: 1
+cameras: CMU0
+V: 5
+N: 10
+J: 15
+
+# Confidence thresholds
+hedge_conf_thresh: 0.4
+single_hedge_score: 1.0
+root_min_conf: 0.2
+triangulation_threshold: 0.3
+confidence_threshold: 0.3
+
+# Matching parameters
+lam: 2.5
+score_joint_indices: [-1]
+
+# Hyperedge cue chain: see compose/cues/__init__.py for the schema. The first
+# cue is the graph builder; the rest refine scores and / or apply prefilters.
+# Photometric cues (re-ID / DinoV2) are off by default; uncomment per split
+# and point ``detections_path`` at a stage_2_*.pkl or stage_3_*.pkl that
+# carries the corresponding feature tensors.
+cues:
+  - kind: geometric
+    name: reprojection
+    score_type: reprojection   # reprojection | epipolar | sampson | trifocal
+    lam: 0.01
+    pixel_threshold: 1024.0    # px^2; -1 disables prefiltering
+
+
+# Video / output
+video_fps: 15
+video_codec: mp4v
+save_video: false
+save_image_interval: 256
+jpeg_quality: 20
+
+# Visualization
+line_thickness: 10
+keypoint_radius: 16
+font_scale: 3.0
+font_thickness: 2
+text_offset_x: 10
+text_offset_y: -10
+unmatched_color: [128, 128, 128]
+
+# ---------------------------------------------------------------------------
+# Split-specific overrides
+# ---------------------------------------------------------------------------
+splits:
+  test:
+    detections_path: ./data/detections/panoptic_test.pkl
+    interval: 12
+    num_workers: 4
+    matching_solver: bp
+    bp_max_iters: 100
+    bp_damping: 0.25
+    bp_convergence_tol: 0.001
+    bp_extraction: greedy
+    bp_threshold: 0.5
+    bp_temperature: 0.5
+    bp_gpu_extraction: true
+    bp_max_product: true
+    cues:
+      - kind: geometric
+        name: reprojection
+        score_type: reprojection
+        lam: 0.01
+        pixel_threshold: 1024.0
+    sequences:
+      - 160906_pizza1
+      - 160422_haggling1
+      - 160906_ian5
+      - 160906_band4

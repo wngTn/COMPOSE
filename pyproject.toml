@@ -1,0 +1,84 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "compose"
+version = "0.1.0"
+description = "COMPOSE: Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation"
+readme = "README.md"
+requires-python = ">=3.11.12,<3.12"
+
+dependencies = [
+    "einops>=0.8.1",
+    "opencv-python>=4.12.0.88",
+    "pulp>=3.3.0",
+    "scipy>=1.16.3",
+    "seaborn>=0.13.2",
+    "torchmetrics==1.7.2",
+    "tqdm>=4.67.1",
+    "trimesh>=4.6.8",
+    "pyyaml>=6.0.3",
+    "transformers>=4.57.0",
+    "gdown>=5.2.0",
+    "torchreid",
+    # RTX 50-series / Blackwell requires a CUDA 12.8-capable PyTorch build.
+    "torch>=2.7.0",
+    "torchvision>=0.22.0",
+    "shapely>=2.1.2",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.6", "pyright>=1.1"]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+torchreid = { git = "https://github.com/KaiyangZhou/deep-person-reid.git" }
+
+# torchreid's setup.py imports the whole package to get __version__,
+# so every runtime dep is also a build dep.
+[tool.uv.extra-build-dependencies]
+torchreid = [
+    "numpy",
+    "Cython",
+    "scipy",
+    "h5py",
+    "Pillow",
+    "torch",
+    "torchvision",
+    "gdown",
+    "yacs",
+    "future",
+    "tb-nightly",
+    "imageio",
+    "opencv-python",
+    "matplotlib",
+    "six",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["compose"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+ignore = ["E402", "F821"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.pyright]
+reportUnboundVariable = "none"
+include = ["compose"]
+exclude = [
+    "**/__pycache__",
+    "./data",
+    "./logs",
+]
