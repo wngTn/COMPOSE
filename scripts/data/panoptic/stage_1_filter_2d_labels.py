@@ -1,140 +1,32 @@
 import pickle
 from pathlib import Path
 
-import cv2  # Added for video creation
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from shapely.geometry import Polygon, box
 from tqdm import tqdm
 
+from compose.data.detection_filter import filter_contained_bboxes_with_pose
 from compose.skeleton import JOINT_CONVENTIONS
 
-# --- Configuration ---
 INPUT_LABELS_FILE = Path("data", "panoptic", "pseudo_labels", "stage_0_labels_test.pkl")
 OUTPUT_FILTERED_LABELS_FILE = Path("data", "panoptic", "pseudo_labels", "stage_1_labels_test.pkl")
 OUTPUT_VISUALIZATION_DIR = Path("data", "panoptic", "pseudo_labels", "visualization", "stage_1_filtering")
 PATH_TO_DATA = Path("data", "panoptic")  # Path to the original image data
-CONTAINMENT_THRESHOLD = 0.95  # Threshold for removing a smaller bbox inside a larger one
-IMAGE_HALF_SIZE = True  # Flag to half the size of images for visualization
-JPEG_QUALITY = 85  # JPEG quality for optimized saving
-VIDEO_FPS = 30  # Frames per second for the output video
-CLEANUP_IMAGES_AFTER_VIDEO = True  # Set to True to delete JPGs after creating video
-OKS_THRESHOLD = 0.65  # how similar two poses must be to be considered the same person
-KP_VIS_THRESH = 0.20  # minimum keypoint score to count as “visible” in OKS
+CONTAINMENT_THRESHOLD = 0.95
+IMAGE_HALF_SIZE = True
+JPEG_QUALITY = 85
+VIDEO_FPS = 30
+CLEANUP_IMAGES_AFTER_VIDEO = True
+OKS_THRESHOLD = 0.65
+KP_VIS_THRESH = 0.20
 
-# Create output directories
 OUTPUT_VISUALIZATION_DIR.mkdir(exist_ok=True, parents=True)
 
-# COCO 17 keypoint sigmas (official) divided by 10
-_COCO_SIGMAS = (
-    np.array(
-        [0.26, 0.25, 0.25, 0.35, 0.35, 0.79, 0.79, 0.72, 0.72, 0.62, 0.62, 1.07, 1.07, 0.87, 0.87, 0.89, 0.89],
-        dtype=np.float32,
-    )
-    / 10.0
-)
-_COCO_SIGMAS2 = _COCO_SIGMAS**2
 
-
-def oks_between_coco17(a_kps: np.ndarray, b_kps: np.ndarray, ref_area: float, vis_thresh: float) -> float:
-    """
-    a_kps, b_kps: (17,3) with (x,y,score). COCO order.
-    ref_area: scalar area used as 's' in OKS (use the larger bbox area of the pair).
-    vis_thresh: keypoint score threshold to consider a joint visible.
-
-    Returns: OKS in [0,1].
-    """
-    if ref_area <= 0:
-        return 0.0
-
-    a_xy = a_kps[:, :2]
-    b_xy = b_kps[:, :2]
-    a_v = a_kps[:, 2] >= vis_thresh
-    b_v = b_kps[:, 2] >= vis_thresh
-    vis = a_v & b_v
-
-    if not np.any(vis):
-        return 0.0
-
-    d2 = np.sum((a_xy - b_xy) ** 2, axis=1).astype(np.float32)  # (17,)
-    denom = 2.0 * ref_area * _COCO_SIGMAS2  # (17,)
-
-    # Avoid /0 for joints with extremely small variances (not expected here but safe)
-    denom = np.maximum(denom, 1e-12)
-
-    e = np.exp(-d2 / denom)  # (17,)
-    oks = float(e[vis].mean())
-    return oks
-
-
-# --- Helper function for BBox calculation ---
-def _calculate_intersection_area(box1: np.ndarray, box2: np.ndarray) -> float:
-    """Calculates the intersection area of two bounding boxes in [x, y, w, h] format."""
-    box1_x1, box1_y1, box1_x2, box1_y2 = box1[0], box1[1], box1[0] + box1[2], box1[1] + box1[3]
-    box2_x1, box2_y1, box2_x2, box2_y2 = box2[0], box2[1], box2[0] + box2[2], box2[1] + box2[3]
-    inter_x1, inter_y1 = max(box1_x1, box2_x1), max(box1_y1, box2_y1)
-    inter_x2, inter_y2 = min(box1_x2, box2_x2), min(box1_y2, box2_y2)
-    inter_width, inter_height = max(0, inter_x2 - inter_x1), max(0, inter_y2 - inter_y1)
-    return inter_width * inter_height
-
-
-def filter_contained_bboxes_with_pose(
-    bboxes: np.ndarray,  # (N,5) [x,y,w,h,score]
-    kps_coco17: np.ndarray,  # (N,17,3) COCO (x,y,score)
-    contain_thresh: float,  # e.g., 0.95
-    oks_thresh: float,  # e.g., 0.60
-    kp_vis_thresh: float,  # e.g., 0.20
-) -> np.ndarray:
-    """
-    Remove a smaller box only if:
-      1) The intersection covers > contain_thresh of the smaller box's area, and
-      2) The two poses are similar (OKS >= oks_thresh).
-
-    Returns:
-      is_kept_mask: (N,) bool
-    """
-    N = bboxes.shape[0]
-    if N < 2:
-        return np.ones(N, dtype=bool)
-
-    areas = bboxes[:, 2] * bboxes[:, 3]
-    areas = np.where(areas > 0, areas, 1e-6).astype(np.float32)
-    is_kept = np.ones(N, dtype=bool)
-
-    for i in range(N):
-        if not is_kept[i]:
-            continue
-        for j in range(i + 1, N):
-            if not is_kept[j]:
-                continue
-
-            inter = _calculate_intersection_area(bboxes[i], bboxes[j])
-            # identify smaller
-            if areas[i] < areas[j]:
-                smaller, bigger = i, j
-            else:
-                smaller, bigger = j, i
-
-            cover = inter / areas[smaller]
-            if cover <= contain_thresh:
-                continue
-
-            # poses must also overlap (same person)
-            ref_area = max(areas[i], areas[j])
-            oks = oks_between_coco17(kps_coco17[i], kps_coco17[j], ref_area, kp_vis_thresh)
-
-            if oks >= oks_thresh:
-                is_kept[smaller] = False  # drop the smaller duplicate
-
-    return is_kept
-
-
-# --- Filter Definition ---
 class FilterBBoxByPosition:
-    """
-    Filters predictions where the bounding box is FULLY WITHIN
-    a defined "forbidden" polygon area (edge-inclusive).
-    """
+    """Reject boxes fully covered by a camera exclusion polygon, including its boundary."""
 
     def __init__(self):
         self.config = {
@@ -229,16 +121,11 @@ class FilterBBoxByPosition:
         return poly.covers(rect)  # edge-inclusive (covers includes boundary)
 
     def __call__(self, bbox_xywh: np.ndarray, camera_view: str) -> bool:
-        """
-        Returns True if this bbox should be KEPT, False if it should be filtered out.
-        """
-        # NOTE: If a dynamic camera is found that isn't in config, get() returns None
-        # and _is_fully_within correctly handles it by returning False (keeps the bbox).
+        """Return whether the box passes the camera's region filter."""
         poly = self.polys.get(camera_view)
         return not self._is_fully_within(bbox_xywh, poly)
 
 
-# --- Keypoint Conversion ---
 class Convert2DKeypoints:
     """Converts 2D Keypoints from COCO format to Panoptic format."""
 
@@ -313,7 +200,6 @@ class Convert2DKeypoints:
         return np.dstack((panoptic_xy, panoptic_s))
 
 
-# --- Visualization Functions ---
 def draw_predictions_on_image(
     image: Image.Image, kps: np.ndarray, bboxes: np.ndarray, convention: str, title: str = ""
 ):
@@ -362,7 +248,6 @@ def create_multi_view_comparison_visualization(
     target_w, target_h = (base_w // 2, base_h // 2) if half_size else (base_w, base_h)
     scale = 0.5 if half_size else 1.0
 
-    # Dynamic Layout Logic: Try to fit up to 3 columns per side
     num_cams = len(camera_views_order)
     cols = min(3, num_cams) if num_cams > 0 else 1
     rows = int(np.ceil(num_cams / cols)) if num_cams > 0 else 1
@@ -423,7 +308,6 @@ def create_multi_view_comparison_visualization(
     comp_img.save(out_path, optimize=True, quality=quality)
 
 
-# --- Video Creation Function ---
 def create_video_from_frames(image_dir: Path, sequence_name: str, fps: int, cleanup_images: bool):
     """Creates a video from the generated visualization frames for a sequence."""
     print(f"\nCreating video for sequence: {sequence_name}...")
@@ -461,7 +345,6 @@ def create_video_from_frames(image_dir: Path, sequence_name: str, fps: int, clea
         print("Cleanup complete.")
 
 
-# --- Main Processing Function ---
 def filter_and_visualize_predictions():
     """Loads pose data, applies filters, saves data, and creates visualizations and videos."""
     if not INPUT_LABELS_FILE.exists():
@@ -470,18 +353,17 @@ def filter_and_visualize_predictions():
     with INPUT_LABELS_FILE.open("rb") as f:
         data = pickle.load(f)
 
-    # --- DYNAMIC CAMERA EXTRACTION ---
     camera_views_set = set()
     for frames in data.values():
         for frame_data in frames.values():
             if "2D" in frame_data:
                 camera_views_set.update(frame_data["2D"].keys())
 
-    camera_views_order = sorted(list(camera_views_set))
+    camera_views_order = sorted(camera_views_set)
     print(f"Detected {len(camera_views_order)} unique camera views: {camera_views_order}")
 
     bbox_filter, kps_converter, filtered_data = FilterBBoxByPosition(), Convert2DKeypoints(), {}
-    print("Starting Stage 2: Filtering, converting, and visualizing...")
+    print("Filtering 2D detections...")
     for sequence_name, frames in data.items():
         filtered_data[sequence_name] = {}
         sequence_image_dir = PATH_TO_DATA / sequence_name / "hdImgs"
@@ -506,16 +388,8 @@ def filter_and_visualize_predictions():
                     bboxes_before[:, 3] = np.clip(bboxes_before[:, 3], 1, 1080 - bboxes_before[:, 1])
                 indices_pos = [i for i, bbox in enumerate(bboxes_before) if bbox_filter(bbox, cam_view)]
                 kps_after_pos, bboxes_after_pos = kps_before[indices_pos], bboxes_before[indices_pos]
-                containment_mask = (
-                    filter_contained_bboxes_with_pose(
-                        bboxes_after_pos,
-                        kps_after_pos,  # still COCO here (before conversion)
-                        CONTAINMENT_THRESHOLD,
-                        OKS_THRESHOLD,
-                        KP_VIS_THRESH,
-                    )
-                    if bboxes_after_pos.shape[0] > 1
-                    else np.ones(bboxes_after_pos.shape[0], dtype=bool)
+                containment_mask = filter_contained_bboxes_with_pose(
+                    bboxes_after_pos, kps_after_pos, CONTAINMENT_THRESHOLD, OKS_THRESHOLD, KP_VIS_THRESH,
                 )
 
                 kps_after_containment, bboxes_after_final = (
@@ -530,7 +404,6 @@ def filter_and_visualize_predictions():
                 frame_kps_before[cam_view], frame_bboxes_before[cam_view] = kps_before, bboxes_before
                 frame_kps_after[cam_view], frame_bboxes_after[cam_view] = kps_after_panoptic, bboxes_after_final
 
-            # Note: I've updated the signature below to pass camera_views_order for when you uncomment it
             out_vis_path = OUTPUT_VISUALIZATION_DIR / f"filter_vis_{sequence_name}_frame_{frame_num:06d}.jpg"
             create_multi_view_comparison_visualization(
                 frame_img_paths,
@@ -542,7 +415,7 @@ def filter_and_visualize_predictions():
                 f"{sequence_name} - Frame {frame_num:06d}",
                 IMAGE_HALF_SIZE,
                 JPEG_QUALITY,
-                camera_views_order # Passed dynamically here
+                camera_views_order,
             )
         create_video_from_frames(OUTPUT_VISUALIZATION_DIR, sequence_name, VIDEO_FPS, CLEANUP_IMAGES_AFTER_VIDEO)
     try:

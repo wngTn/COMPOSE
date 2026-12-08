@@ -3,8 +3,14 @@
 import numpy as np
 
 
+def _camera_key(camera) -> str:
+    if isinstance(camera, (tuple, list)):
+        return f"{camera[0]:02d}_{camera[1]:02d}"
+    return str(camera)
+
+
 def build_frame_output(
-    cameras: list[tuple[int, int]],
+    cameras: list,
     all_keypoints: np.ndarray,
     all_bbox: np.ndarray,
     all_matches: dict[tuple[int, int], int],
@@ -17,7 +23,7 @@ def build_frame_output(
     Build output data structure for a single frame.
 
     Args:
-        cameras: List of camera (node, panel) tuples
+        cameras: Camera identifiers in tensor view order
         all_keypoints: (V, N_det, J, 3) - all 2D keypoints [x, y, conf]
         all_bbox: (V, N_det, 5) - bounding boxes [x, y, w, h, score]
         all_matches: Dict mapping (view_idx, n_idx) -> person_id
@@ -52,10 +58,7 @@ def build_frame_output(
 
     # Build 2D data for each camera
     for v_idx, cam in enumerate(cameras):
-        if isinstance(cam, tuple):
-            cam_id = f"{cam[0]:02d}_{cam[1]:02d}"
-        else:
-            cam_id = str(cam)
+        cam_id = _camera_key(cam)
 
         cam_keypoints = []
         cam_bbox = []
@@ -108,14 +111,14 @@ def build_frame_output(
 
 
 def build_empty_frame_output(
-    cameras: list[tuple[int, int]],
+    cameras: list,
     J: int,
 ) -> dict:
     """
     Build empty output data structure (for frames with no detections).
 
     Args:
-        cameras: List of camera (node, panel) tuples
+        cameras: Camera identifiers in tensor view order
         J: Number of joints
 
     Returns:
@@ -125,10 +128,7 @@ def build_empty_frame_output(
 
     # Empty 2D data for all cameras
     for cam in cameras:
-        if isinstance(cam, int):
-            cam_id = str(cam)
-        else:
-            cam_id = f"{cam[0]:02d}_{cam[1]:02d}"
+        cam_id = _camera_key(cam)
         frame_data["2D"][cam_id] = {
             "keypoints_xys": np.zeros((0, J, 3), dtype=np.float32),
             "bbox_xywhs": np.zeros((0, 5), dtype=np.float32),

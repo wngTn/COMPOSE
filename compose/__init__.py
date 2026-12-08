@@ -11,12 +11,11 @@ visualization, ...) remain available via their submodules, e.g.
 
 Typical use::
 
-    from compose import PipelineConfig, load_dataset, build_cues, process_frame
+    from compose import PipelineConfig, build_cues, load_dataset
 
     config = PipelineConfig.from_yaml("experiments/panoptic.yaml", split="test")
     dataset = load_dataset(config)
     cues = build_cues(config.cues, num_views=config.V, device="cuda")
-    # ... iterate frames and call process_frame(...) ...
 """
 
 from compose.config import PipelineConfig, ResultsLogger, RunManager
@@ -32,7 +31,7 @@ from compose.cues import (
 from compose.data import (
     BaseDataset,
     CampusDataset,
-    MMORDataset,
+    EgoHumansDataset,
     PanopticDataset,
     ShelfDataset,
     get_image_path,
@@ -62,7 +61,7 @@ __all__ = [
     "PanopticDataset",
     "ShelfDataset",
     "CampusDataset",
-    "MMORDataset",
+    "EgoHumansDataset",
     # Cues
     "build_cues",
     "score_hyperedges",

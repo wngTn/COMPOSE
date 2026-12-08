@@ -159,17 +159,10 @@ class CampusDataset(BaseDataset):
 
             R_w2c = np.asarray(cam_calib["R"], dtype=np.float32)
 
-            # Interpret T as Camera Center (C), not translation vector (t)
+            # The calibration stores the camera center C in world coordinates under T.
             C_center = np.asarray(cam_calib["T"], dtype=np.float32)
-
-            # Calculate the translation vector t = -R @ C
-            # We explicitly reshape C to (3, 1) to ensure correct matrix multiplication
             t_w2c = -1.0 * (R_w2c @ C_center.reshape(3, 1)).flatten()
-
-            # R_c2w is just the transpose (inverse of rotation matrix)
             R_c2w = R_w2c.T
-
-            # t_c2w is the Camera Center (C)
             t_c2w = C_center
 
             fx = cam_calib["fx"]

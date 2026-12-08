@@ -12,6 +12,11 @@ import yaml
 from compose.cues.base import CueSpec
 
 
+def sequence_slug(sequence: str) -> str:
+    """Use a nested recording name as a single output filename component."""
+    return sequence.replace("/", "__").replace("\\", "__")
+
+
 def _get_timestamp() -> str:
     """Generate timestamp string for run directory."""
     return datetime.now().strftime("%Y_%m_%d_%H_%M")
@@ -124,6 +129,8 @@ class PipelineConfig:
     save_video: bool = True
     save_image_interval: int = 256
     jpeg_quality: int = 20
+    visualization_max_width: int | None = None
+    visualization_max_height: int | None = None
 
     # Visualization parameters
     line_thickness: int = 10
@@ -360,7 +367,7 @@ class RunManager:
 
     def get_image_path(self, seq_name: str, frame_num: int) -> Path:
         """Get path for saving a frame image."""
-        return self.images_dir / f"{seq_name}_{frame_num:08d}_poses.jpg"
+        return self.images_dir / f"{sequence_slug(seq_name)}_{frame_num:08d}_poses.jpg"
 
 
 class ResultsLogger:

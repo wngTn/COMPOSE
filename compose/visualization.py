@@ -269,10 +269,12 @@ def visualize_frame(
     weights_vnj: np.ndarray | None,
     num_3d_people: int,
     config: "PipelineConfig",
+    skeleton_type: str | None = None,
 ) -> np.ndarray:
     """Create visualization of 2D detections and reprojected 3D skeletons."""
     V_det, N_det, J, _ = all_keypoints.shape
-    skeleton_type = "coco" if "stage_0" in config.detections_path else "panoptic"
+    if skeleton_type is None:
+        skeleton_type = "coco" if J == 17 else "panoptic"
 
     palette_bgr = get_color_palette(max(1, 10))
     output_images = mv_images.copy()
@@ -326,4 +328,10 @@ def visualize_frame(
                 max(1, config.keypoint_radius // 2),
             )
 
-    return aggregate_multiview_images(list(output_images))
+    combined = aggregate_multiview_images(list(output_images))
+    height, width = combined.shape[:2]
+    scale = min(1.0, (config.visualization_max_width or width) / width,
+                (config.visualization_max_height or height) / height)
+    if scale < 1:
+        combined = cv2.resize(combined, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+    return combined

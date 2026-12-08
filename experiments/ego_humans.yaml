@@ -1,0 +1,62 @@
+# COMPOSE - EgoHumans COCO-17 test configuration
+
+dataset: ego_humans
+dataset_path: ./data/ego_humans
+
+batch_size: 1
+N: 10
+J: 17
+
+hedge_conf_thresh: 0.5
+single_hedge_score: 1.0
+root_min_conf: 0.25
+triangulation_threshold: 0.3
+confidence_threshold: 0.3
+
+lam: 1.2
+score_joint_indices: [-1]
+
+cues:
+  - kind: geometric
+    name: reprojection
+    score_type: reprojection
+    score_error_space: pixel
+    view_normalization: none
+    pixel_threshold: 2048.0    # squared pixels, for pruning and final worst-view dropout
+    lam: 0.0005                # geometric weight in inverse squared pixels
+
+video_fps: 15
+video_codec: mp4v
+save_video: false
+save_image_interval: 128
+jpeg_quality: 85
+visualization_max_width: 1920
+visualization_max_height: 1080
+
+line_thickness: 8
+keypoint_radius: 12
+font_scale: 2.0
+font_thickness: 2
+text_offset_x: 10
+text_offset_y: -10
+unmatched_color: [128, 128, 128]
+
+splits:
+  test:
+    detections_path: ./data/detections/ego_humans_test.pkl
+    cameras: EgoHumans8
+    interval: 8
+    num_workers: 4
+    matching_solver: ilp
+    bp_max_iters: 100
+    bp_damping: 0.25
+    bp_convergence_tol: 0.001
+    bp_extraction: greedy
+    bp_threshold: 0.5
+    bp_temperature: 0.5
+    bp_gpu_extraction: true
+    bp_max_product: true
+    sequences:
+      - 01_tagging
+      - 02_legoassemble
+      - 03_fencing

@@ -41,16 +41,14 @@ JOINT_CONVENTIONS: dict[str, list[tuple[int, int]]] = {
     ],
 }
 
-# Shelf and Campus share a 14-joint limb topology; MM-OR reuses the 15-joint
-# panoptic skeleton. Registered so visualization / evaluation can look up limbs
-# by dataset name without a silent empty-limb fallback.
+# Shelf and Campus share a 14-joint limb topology.
 _SHELF_CAMPUS_LIMBS: list[tuple[int, int]] = [
     (1, 0), (2, 1), (3, 4), (4, 5), (3, 2), (7, 6), (8, 7),
     (9, 10), (10, 11), (8, 2), (9, 3), (12, 8), (12, 9), (13, 12),
 ]
 JOINT_CONVENTIONS["shelf"] = _SHELF_CAMPUS_LIMBS
 JOINT_CONVENTIONS["campus"] = _SHELF_CAMPUS_LIMBS
-JOINT_CONVENTIONS["mm_or"] = JOINT_CONVENTIONS["panoptic"]
+JOINT_CONVENTIONS["ego_humans"] = JOINT_CONVENTIONS["coco"]
 
 KEYPOINT_INFO = {
     "panoptic": {
@@ -121,24 +119,9 @@ KEYPOINT_INFO = {
         12: dict(name="bottom_head", id=12, color=[51, 153, 255], type="upper", swap=""),
         13: dict(name="top_head", id=13, color=[51, 153, 255], type="upper", swap=""),
     },
-    "mm_or": { # same as panoptic
-        0: dict(name="neck", id=0, color=[51, 153, 255], type="upper", swap=""),
-        1: dict(name="nose", id=1, color=[51, 153, 255], type="upper", swap=""),
-        2: dict(name="mid_hip", id=2, color=[0, 255, 0], type="lower", swap=""),
-        3: dict(name="left_shoulder", id=3, color=[0, 255, 0], type="upper", swap="right_shoulder"),
-        4: dict(name="left_elbow", id=4, color=[0, 255, 0], type="upper", swap="right_elbow"),
-        5: dict(name="left_wrist", id=5, color=[0, 255, 0], type="upper", swap="right_wrist"),
-        6: dict(name="left_hip", id=6, color=[0, 255, 0], type="lower", swap="right_hip"),
-        7: dict(name="left_knee", id=7, color=[0, 255, 0], type="lower", swap="right_knee"),
-        8: dict(name="left_ankle", id=8, color=[0, 255, 0], type="lower", swap="right_ankle"),
-        9: dict(name="right_shoulder", id=9, color=[255, 128, 0], type="upper", swap="left_shoulder"),
-        10: dict(name="right_elbow", id=10, color=[255, 128, 0], type="upper", swap="left_elbow"),
-        11: dict(name="right_wrist", id=11, color=[255, 128, 0], type="upper", swap="left_wrist"),
-        12: dict(name="right_hip", id=12, color=[255, 128, 0], type="lower", swap="left_hip"),
-        13: dict(name="right_knee", id=13, color=[255, 128, 0], type="lower", swap="left_knee"),
-        14: dict(name="right_ankle", id=14, color=[255, 128, 0], type="lower", swap="left_ankle"),
-    },
 }
+
+KEYPOINT_INFO["ego_humans"] = KEYPOINT_INFO["coco"]
 
 SKELETON_INFO = {
     "panoptic": {
@@ -238,43 +221,27 @@ SKELETON_INFO = {
         # 13: bottom_head -> top_head | Table Index (13, 12)
         13: dict(link=("bottom_head", "top_head"), id=13, color=[51, 153, 255], mean=192.5282, std=33.3035),
     },
-    "mm_or": {
-        # --- Head & Neck ---
-        # (0, 1) | 239.0994 | 21.4246
-        0: dict(link=("nose", "neck"), id=0, color=[51, 153, 255], mean=239.0994, std=21.4246),
-        # --- Shoulders (Clavicles) ---
-        # High Z-scores detected (systematic offset in keypoint definition).
-        # Relaxing STD from ~14mm to 45mm to accommodate prediction variance.
-        1: dict(link=("neck", "left_shoulder"), id=1, color=[0, 255, 0], mean=163.7494, std=45.0000),
-        2: dict(link=("neck", "right_shoulder"), id=2, color=[255, 128, 0], mean=163.6601, std=45.0000),
-        # --- Arms ---
-        # (3, 4) | 270.2705 | 22.1400
-        3: dict(link=("left_shoulder", "left_elbow"), id=3, color=[0, 255, 0], mean=270.2705, std=22.1400),
-        # (9, 10) | 275.8651 | 23.2205
-        4: dict(link=("right_shoulder", "right_elbow"), id=4, color=[255, 128, 0], mean=275.8651, std=23.2205),
-        # (4, 5) | 234.7036 | 28.8417
-        5: dict(link=("left_elbow", "left_wrist"), id=5, color=[0, 255, 0], mean=234.7036, std=28.8417),
-        # (10, 11) | 236.2475 | 24.5372
-        6: dict(link=("right_elbow", "right_wrist"), id=6, color=[255, 128, 0], mean=236.2475, std=24.5372),
-        # --- Legs ---
-        # (7, 8) | 381.2065 | 36.0775
-        7: dict(link=("left_ankle", "left_knee"), id=7, color=[0, 255, 0], mean=381.2065, std=36.0775),
-        # (6, 7) | 383.4786 | 25.0108
-        8: dict(link=("left_knee", "left_hip"), id=8, color=[0, 255, 0], mean=383.4786, std=25.0108),
-        # (13, 14) | 381.6285 | 33.2953
-        9: dict(link=("right_ankle", "right_knee"), id=9, color=[255, 128, 0], mean=381.6285, std=33.2953),
-        # (12, 13) | 388.6202 | 30.0957
-        10: dict(link=("right_knee", "right_hip"), id=10, color=[255, 128, 0], mean=388.6202, std=30.0957),
-        # --- Hips & Torso ---
-        # (2, 6) | 104.0389 | 8.6003
-        11: dict(link=("mid_hip", "left_hip"), id=11, color=[0, 255, 0], mean=104.0389, std=8.6003),
-        # (2, 12) | 104.1686 | 17.0171
-        12: dict(link=("mid_hip", "right_hip"), id=12, color=[255, 128, 0], mean=104.1686, std=17.0171),
-        # --- Spine ---
-        # Relaxing Torso (Index 13) slightly as Z-scores were ~5.0.
-        # (0, 2) | 507.4331 | 48.8318 -> Relaxed std to 80.0
-        13: dict(link=("mid_hip", "neck"), id=13, color=[51, 153, 255], mean=507.4331, std=80.0000),
-    },
+}
+
+# COCO-17 limb-length priors in metres, based on adult anthropometric segment lengths.
+SKELETON_INFO["ego_humans"] = {
+    0: dict(link=("right_hip", "left_hip"), id=0, color=[51, 153, 255], mean=0.280, std=0.040),
+    1: dict(link=("right_hip", "right_knee"), id=1, color=[255, 128, 0], mean=0.430, std=0.055),
+    2: dict(link=("right_knee", "right_ankle"), id=2, color=[255, 128, 0], mean=0.430, std=0.055),
+    3: dict(link=("left_hip", "left_knee"), id=3, color=[0, 255, 0], mean=0.430, std=0.055),
+    4: dict(link=("left_knee", "left_ankle"), id=4, color=[0, 255, 0], mean=0.430, std=0.055),
+    5: dict(link=("right_hip", "right_shoulder"), id=5, color=[255, 128, 0], mean=0.520, std=0.070),
+    6: dict(link=("left_hip", "left_shoulder"), id=6, color=[0, 255, 0], mean=0.520, std=0.070),
+    7: dict(link=("right_shoulder", "right_elbow"), id=7, color=[255, 128, 0], mean=0.300, std=0.040),
+    8: dict(link=("right_elbow", "right_wrist"), id=8, color=[255, 128, 0], mean=0.260, std=0.040),
+    9: dict(link=("left_shoulder", "left_elbow"), id=9, color=[0, 255, 0], mean=0.300, std=0.040),
+    10: dict(link=("left_elbow", "left_wrist"), id=10, color=[0, 255, 0], mean=0.260, std=0.040),
+    11: dict(link=("right_shoulder", "right_ear"), id=11, color=[255, 128, 0], mean=0.300, std=0.060),
+    12: dict(link=("right_ear", "right_eye"), id=12, color=[51, 153, 255], mean=0.075, std=0.025),
+    13: dict(link=("right_eye", "nose"), id=13, color=[51, 153, 255], mean=0.035, std=0.015),
+    14: dict(link=("nose", "left_eye"), id=14, color=[51, 153, 255], mean=0.035, std=0.015),
+    15: dict(link=("left_eye", "left_ear"), id=15, color=[51, 153, 255], mean=0.075, std=0.025),
+    16: dict(link=("right_shoulder", "left_shoulder"), id=16, color=[51, 153, 255], mean=0.380, std=0.050),
 }
 
 # Camera configurations per dataset
@@ -297,14 +264,14 @@ SHELF_CAM_CONFIGURATIONS = {"Shelf5": [0, 1, 2, 3, 4]}
 
 CAMPUS_CAM_CONFIGURATIONS = {"Campus3": [0, 1, 2]}
 
-MM_OR_CAM_CONFIGURATIONS = {"MMOR5": [1, 2, 3, 4, 5]}
+EGO_HUMANS_CAM_CONFIGURATIONS = {"EgoHumans8": [f"cam{i:02d}" for i in range(1, 9)]}
 
 # Unified lookup: dataset name -> {config name -> camera list}
 CAMERA_CONFIGURATIONS: dict[str, dict[str, list]] = {
     "panoptic": PANOPTIC_CAM_CONFIGURATIONS,
     "shelf": SHELF_CAM_CONFIGURATIONS,
     "campus": CAMPUS_CAM_CONFIGURATIONS,
-    "mm_or": MM_OR_CAM_CONFIGURATIONS,
+    "ego_humans": EGO_HUMANS_CAM_CONFIGURATIONS,
 }
 
 # Flat lookup: config name -> camera list (all names must be unique across datasets)
@@ -323,7 +290,7 @@ def resolve_camera_config(camera_config: str, dataset: str | None = None) -> lis
         dataset: Optional dataset name to restrict lookup (e.g., "panoptic").
 
     Returns:
-        List of camera identifiers (tuples for Panoptic, ints for others).
+        Camera identifiers for the selected preset.
 
     Raises:
         ValueError: If the configuration name is not found.
@@ -348,7 +315,7 @@ def resolve_camera_config(camera_config: str, dataset: str | None = None) -> lis
 # the gate (used for Shelf/Campus, whose bone-length stats are too loose to gate on).
 FILTER_DEFAULTS: dict[str, dict[str, float]] = {
     "panoptic": {"k": 8, "sigma_threshold": 3.5, "min_checkable_limbs": 4, "min_conf": 0.3},
-    "mm_or":    {"k": 10, "sigma_threshold": 4.5, "min_checkable_limbs": 8, "min_conf": 0.3},
+    "ego_humans": {"k": 10, "sigma_threshold": 4.0, "min_checkable_limbs": 8, "min_conf": 0.3},
     "shelf":    {"k": 3, "sigma_threshold": -1.0, "min_checkable_limbs": 3, "min_conf": 0.1},
     "campus":   {"k": 3, "sigma_threshold": -1.0, "min_checkable_limbs": 3, "min_conf": 0.1},
 }
@@ -362,7 +329,7 @@ STD_EPS = 1e-6
 # edges rooted at the hip. link_id indexes the per-skeleton SKELETON_INFO stats
 # (or the synthetic-head dict, for the COCO-input tree).
 
-# 15-keypoint Panoptic skeleton, rooted at mid-hip (also reused for MM-OR).
+# 15-keypoint Panoptic skeleton, rooted at mid-hip.
 _PANOPTIC_TREE = [
     ("mid_hip", "neck", 13),
     ("neck", "nose", 0),
@@ -428,6 +395,26 @@ _COCO_SHELF_TREE = [
     ("nose", "l_eye", "nose_to_eye"),
     ("r_eye", "r_ear", "eye_to_ear"),
     ("l_eye", "l_ear", "eye_to_ear"),
+]
+
+
+_EGO_HUMANS_TREE = [
+    ("right_hip", "left_hip", 0),
+    ("right_hip", "right_knee", 1),
+    ("right_knee", "right_ankle", 2),
+    ("left_hip", "left_knee", 3),
+    ("left_knee", "left_ankle", 4),
+    ("right_hip", "right_shoulder", 5),
+    ("left_hip", "left_shoulder", 6),
+    ("right_shoulder", "right_elbow", 7),
+    ("right_elbow", "right_wrist", 8),
+    ("left_shoulder", "left_elbow", 9),
+    ("left_elbow", "left_wrist", 10),
+    ("right_shoulder", "right_ear", 11),
+    ("right_ear", "right_eye", 12),
+    ("right_eye", "nose", 13),
+    ("nose", "left_eye", 14),
+    ("left_eye", "left_ear", 15),
 ]
 
 
@@ -520,12 +507,8 @@ def build_rectifier_tree(skeleton_type_source: str, skeleton_type_target: str):
     """
     link_stats = dict(SKELETON_INFO[skeleton_type_target])
 
-    if skeleton_type_target in ("panoptic", "mm_or"):
-        # The panoptic/mm_or gate and rectifier index poses with panoptic joint
-        # ids and do not convert the input layout, so the poses must already be
-        # in the 15-joint panoptic order. Refuse a mismatched source convention
-        # loudly rather than silently scoring the wrong joints.
-        if skeleton_type_source not in ("panoptic", "mm_or"):
+    if skeleton_type_target == "panoptic":
+        if skeleton_type_source != "panoptic":
             raise ValueError(
                 f"AnatomicalFilter target '{skeleton_type_target}' requires poses in the "
                 f"15-joint panoptic layout, but the 2D-detection convention is "
@@ -540,5 +523,11 @@ def build_rectifier_tree(skeleton_type_source: str, skeleton_type_target: str):
         if skeleton_type_source == "coco":
             return _compile_tree(_COCO_SHELF_TREE, _COCO_NAME_TO_IDX, {**link_stats, **_SYNTHETIC_HEAD_STATS})
         raise ValueError(f"Unsupported 2D convention '{skeleton_type_source}' for target '{skeleton_type_target}'")
+
+    if skeleton_type_target == "ego_humans":
+        if skeleton_type_source != "coco":
+            raise ValueError(f"EgoHumans requires COCO-17 detections, got '{skeleton_type_source}'")
+        name_to_idx = {info["name"]: index for index, info in KEYPOINT_INFO["coco"].items()}
+        return _compile_tree(_EGO_HUMANS_TREE, name_to_idx, link_stats)
 
     raise ValueError(f"Unknown skeleton type: {skeleton_type_target}")

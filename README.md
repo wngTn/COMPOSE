@@ -35,7 +35,7 @@
 
 ---
 
-**COMPOSE** is **training-free**: no 3D supervision, only 2D detections and camera calibration. It estimates 3D human poses from sparse, calibrated multi-view camera systems by casting cross-view association as a **weighted exact-cover optimization over a hypergraph** of person hypotheses. Rather than stitching pairwise matches together with post-hoc consistency checks, it unifies them into a single combinatorial objective — solved exactly with **Integer Linear Programming** or approximately (and fast) with **loopy Belief Propagation** — then triangulates the matched correspondences into 3D skeletons.
+**COMPOSE** estimates 3D human poses from 2D detections and calibrated cameras without training or 3D supervision. It groups detections across views by solving a weighted exact-cover problem over a hypergraph of person hypotheses. Integer linear programming solves the cover exactly. Loopy belief propagation gives an approximate solution. COMPOSE then triangulates the matched detections into 3D skeletons.
 
 ## Installation
 
@@ -53,35 +53,35 @@ uv sync                           # creates the env and installs the `compose` p
 
 ## Quickstart
 
-The Panoptic **test-split detections are bundled** (`data/detections/panoptic_test.pkl`), so the pipeline runs end-to-end once the Panoptic images are in place ([Data](#data)):
+Download and extract the Panoptic test sequences using the [data instructions](#data). The repository includes their 2D detections.
 
 ```bash
 # Estimate 3D poses on the Panoptic test split
-# (prints the run directory + ready-to-paste next-step commands when it finishes)
-python tools/generate.py --config experiments/panoptic.yaml --split test
+uv run python tools/generate.py --config experiments/panoptic.yaml --split test
 
-# Evaluate a completed run against ground truth
-python tools/evaluate.py --run-dir ./output/panoptic/<run_dir>
+# Evaluate using the run directory printed by generate.py
+uv run python tools/evaluate.py --run-dir "./output/panoptic/<run_dir>"
 
-# Visualize a run (omit --run-dir to pick the most recent run)
-python tools/visualize.py --run-dir ./output/panoptic/<run_dir> --dataset panoptic
+# Visualize the most recent Panoptic run
+uv run python tools/visualize.py --dataset panoptic
 ```
 
-`--config` selects the dataset (`panoptic`, `shelf`, `campus`; `mm_or` ships as an optional, unpublished extra config that needs its own detections); `--matching-solver` is `ilp` (exact), `bp` (fast), or `greedy` (baseline). A CUDA GPU is recommended for triangulation and the BP solver.
+`--config` selects a dataset experiment from `experiments/`. Choose `ilp` (exact), `bp` (belief propagation), or `greedy` (baseline) with `--matching-solver`. A CUDA GPU is recommended for triangulation and the BP solver.
 
 > [!TIP]
-> Swap the solver, toggle video, or override any top-level config field ad hoc (cue parameters live in the YAML `cues:` block):
+> For example, run belief propagation and save a video with a matching penalty of 3.0 and a geometric threshold of 1024 px².
 > ```bash
-> python tools/generate.py --config experiments/panoptic.yaml --split test --matching-solver bp --save-video --set lam=3.0 pixel_threshold=1024
+> uv run python tools/generate.py --config experiments/panoptic.yaml --split test --matching-solver bp --save-video --lam 3.0 --pixel-threshold 1024
 > ```
 
 ## Data
 
-Evaluated on **CMU Panoptic**, **Shelf**, and **Campus**. **Only the Panoptic test split runs out-of-the-box** — its 2D detections are bundled; the other datasets need their own images and a detections pickle (see below). Download the Panoptic test images (several GB of HD video; the script defaults to the 4 test sequences and the 5 `CMU0` cameras):
+Test-split 2D detections for **CMU Panoptic**, **Shelf**, **Campus**, and **EgoHumans** are bundled with Git LFS. Each dataset also needs its camera calibration, images for previews, and 3D annotations for evaluation. The Panoptic scripts download the four test sequences and five `CMU0` cameras.
 
 ```bash
 bash scripts/data/panoptic/0_get_data.sh   # download CMU Panoptic (test sequences, 5 cameras)
 bash scripts/data/panoptic/1_extract.sh    # extract HD frames (needs ffmpeg)
+EXTRACT=1 uv run bash scripts/data/ego_humans/0_get_data.sh
 ```
 
 > [!NOTE]
@@ -92,8 +92,21 @@ bash scripts/data/panoptic/1_extract.sh    # extract HD frames (needs ffmpeg)
 
 ```text
 data/
-├── detections/
-│   └── panoptic_test.pkl            # bundled via Git LFS
+├── detections/                      # test detections bundled via Git LFS
+│   ├── campus_test.pkl
+│   ├── ego_humans_test.pkl
+│   ├── panoptic_test.pkl
+│   └── shelf_test.pkl
+├── ego_humans/
+│   ├── benchmark/                   # official benchmark files
+│   ├── <activity>/<recording>/
+│   │   ├── colmap/workplace/        # calibration and Aria-to-COLMAP transform
+│   │   ├── exo/<camera>/images/
+│   │   └── processed_data/fit_poses3d/
+│   ├── detections/
+│   │   ├── stage_0_test.pkl         # checkpoint for regenerating detections
+│   │   └── previews/                # optional stage_0/ and stage_1/ images
+│   └── downloads/                   # archives, manifest and resume state
 └── panoptic/
     └── <sequence>/
         ├── hdImgs/                  # 00_03/ 00_06/ 00_12/ 00_13/ 00_23/
@@ -106,8 +119,9 @@ data/
 <details>
 <summary><b>Using your own 2D detections</b></summary>
 
-A detections pickle is `db[sequence][frame]["2D"][camera] -> dict`, where `camera` is a
-`"<node>_<panel>"` string for Panoptic (e.g. `"00_03"`) or an integer index otherwise.
+A detections pickle is `db[sequence][frame]["2D"][camera] -> dict`, where `camera` is
+a `"<panel>_<node>"` string for Panoptic (e.g. `"00_03"`), an exocentric camera name for EgoHumans
+(e.g. `"cam12"`), or an integer for Shelf and Campus.
 Each per-camera dict holds:
 
 - `keypoints_xys`: `(M, J, 3)` float — `M` detections, `J` joints, `[x, y, confidence]`
@@ -120,7 +134,7 @@ these from raw images (detect → filter → optionally extract features).
 
 </details>
 
-Sanity-check a dataset's camera calibration with `python tools/verify.py --dataset panoptic`.
+Check the Panoptic camera calibration with `uv run python tools/verify.py --dataset panoptic`.
 
 ## Configuration
 
@@ -162,15 +176,14 @@ Each frame is processed by `compose.pipeline.process_frame`:
 <details>
 <summary><b>Python API</b></summary>
 
-The installable `compose` package exposes a small, stable API:
+Load the Panoptic test split and configure its scoring cues.
 
 ```python
-from compose import PipelineConfig, load_dataset, build_cues, process_frame
+from compose import PipelineConfig, build_cues, load_dataset
 
 config = PipelineConfig.from_yaml("experiments/panoptic.yaml", split="test")
 dataset = load_dataset(config)
 cues = build_cues(config.cues, num_views=config.V, device="cuda")
-# process_frame(...) runs the full per-frame pipeline and returns the 3D prediction.
 ```
 
 </details>
@@ -178,11 +191,12 @@ cues = build_cues(config.cues, num_views=config.V, device="cuda")
 ## Citation
 
 ```bibtex
-@article{wang2026compose,
-  title   = {COMPOSE: Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation},
-  author  = {Wang, Tony Danjun and Birdal, Tolga and Navab, Nassir and Bastian, Lennart},
-  journal = {arXiv preprint arXiv:2601.09698},
-  year    = {2026},
+@inproceedings{wang2026compose,
+  title     = {{COMPOSE}: Hypergraph Cover Optimization for Multi-view {3D} Human Pose Estimation},
+  author    = {Tony Danjun Wang and Tolga Birdal and Nassir Navab and Lennart Bastian},
+  booktitle = {The Fortieth Annual Conference on Neural Information Processing Systems},
+  year      = {2026},
+  url       = {https://openreview.net/forum?id=e20UHiy3l3}
 }
 ```
 

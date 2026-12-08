@@ -12,7 +12,7 @@ Output structure::
     {sequence: {frame: {"2D": {cam_view: {
         "keypoints_xys": (N, J, 3),
         "bbox_xywhs":    (N, 5),
-        "reid_features": (N, D),   # NEW, D = 512 for OSNet-AIN x1.0
+        "reid_features": (N, D),   # D = 512 for OSNet-AIN x1.0
     }}}}}
 
 The pretrained weights file ``osnet_ain_ms_d_c.pth.tar`` is fetched from the

@@ -184,9 +184,7 @@ def world_3d_to_img_2d(
     numerator = 1.0 + k1 * r2 + k2 * r4 + k3 * r6
     denominator = 1.0 + k4 * r2 + k5 * r4 + k6 * r6
 
-    # Avoid division by zero in denominator (unlikely with standard distortion, but safe)
-    # Using a small sign-preserving clamp or just 1e-6 min if we assume pos.
-    # Standard lenses usually have positive denominator, but let's just guard div0.
+    # Cap the reciprocal near singularities of the radial distortion model.
     denominator = torch.where(torch.abs(denominator) < 1e-6, torch.ones_like(denominator) * 1e-6, denominator)
 
     radial = numerator / denominator

@@ -1,794 +1,1331 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
+
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf9f6">
+  <meta name="description"
+    content="COMPOSE recasts training-free multi-view 3D human pose estimation as a weighted exact cover over a hypergraph of person hypotheses, with an exact integer linear programming solver (COMPOSE-ILP) and a loopy belief propagation solver (COMPOSE-BP).">
+  <meta name="author" content="Tony Danjun Wang, Tolga Birdal, Nassir Navab, Lennart Bastian">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="COMPOSE · NeurIPS 2026">
+  <meta property="og:title" content="COMPOSE — Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation">
+  <meta property="og:description"
+    content="Training-free multi-view 3D human pose estimation as a weighted exact cover over a hypergraph of person hypotheses.">
+  <meta property="og:image" content="https://wngtn.github.io/COMPOSE/static/videos/teaser-comparison.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <title>COMPOSE — Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation</title>
-  <meta name="description" content="COMPOSE: a training-free method that recasts multi-view 3D human pose estimation as a weighted exact-cover optimization over a hypergraph of person hypotheses, solved exactly via ILP or scalably via Belief Propagation." />
-  <meta name="author" content="Tony Danjun Wang, Tolga Birdal, Nassir Navab, Lennart Bastian" />
-
-  <!-- Open Graph / social -->
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="COMPOSE: Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation" />
-  <meta property="og:description" content="Training-free multi-view 3D human pose estimation as a weighted exact cover over a hypergraph of person hypotheses." />
-  <meta property="og:image" content="./static/images/teaser.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-
-  <!-- Browser UI tint; kept in sync with the active theme's --paper by app.js -->
-  <meta name="theme-color" content="#14171c" />
-
-  <!-- Anti-flash: set the theme before any paint. Explicit choice (localStorage)
-       wins; otherwise follow the OS preference. Mirrors the default in style.css. -->
-  <script>
-    (function () {
-      try {
-        var stored = localStorage.getItem("theme");
-        var theme = stored
-          ? stored
-          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-        document.documentElement.dataset.theme = theme;
-        var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", theme === "dark" ? "#14171c" : "#f7f8fa");
-      } catch (e) {
-        document.documentElement.dataset.theme = "light";
-      }
-    })();
-  </script>
-
-  <!-- Google Fonts (only permitted external dependency) -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400..800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-
-  <link rel="stylesheet" href="./static/css/style.css" />
+  <link rel="preload" href="static/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="static/js/theme.js"></script>
+  <link rel="stylesheet" href="static/css/style.css?v=2">
+  <script src="static/js/app.js?v=2" defer></script>
+  <script src="static/js/interact.js" defer></script>
+  <script src="static/js/matching-figures.js" defer></script>
+  <link rel="stylesheet" href="static/css/optimization.css">
 </head>
+
 <body>
-  <a class="skip-link" href="#top">Skip to content</a>
-
-  <div class="shell">
-    <!-- =================== SIDEBAR =================== -->
-    <aside class="sidebar" aria-label="Page navigation and metadata">
-      <div class="brand">
-        <div class="brand__row">
-          <a class="brand__mark" href="#top" aria-label="COMPOSE — top of page">
-            <span class="brand__dot" aria-hidden="true"></span>COMPOSE
-          </a>
-          <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light theme">
-            <!-- moon = currently dark (click to go light); sun = currently light (click to go dark) -->
-            <svg class="theme-toggle__icon theme-toggle__icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
-            <svg class="theme-toggle__icon theme-toggle__icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8"/></svg>
-          </button>
-        </div>
-        <p class="brand__sub">Hypergraph Cover Optimization<br />for Multi-view 3D Pose</p>
-      </div>
-
-      <nav class="toc" aria-label="Table of contents">
-        <p class="toc__title">Contents</p>
-        <ul class="toc__list">
-          <li><a class="toc__link" href="#abstract"><span class="num">01</span><span>Abstract</span></a></li>
-          <li><a class="toc__link" href="#teaser"><span class="num">02</span><span>Overview</span></a></li>
-          <li><a class="toc__link" href="#results-highlight"><span class="num">03</span><span>Headline results</span></a></li>
-          <li><a class="toc__link" href="#method"><span class="num">04</span><span>Method</span></a></li>
-          <li><a class="toc__link" href="#benchmarks"><span class="num">05</span><span>Benchmarks</span></a></li>
-          <li><a class="toc__link" href="#qualitative"><span class="num">06</span><span>Qualitative results</span></a></li>
-          <li><a class="toc__link" href="#scalability"><span class="num">07</span><span>Scalability</span></a></li>
-          <li><a class="toc__link" href="#citation"><span class="num">08</span><span>Citation</span></a></li>
-        </ul>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="page-shell">
+    <header class="masthead">
+      <a class="wordmark" href="#main" aria-label="COMPOSE home">COM<span>POSE</span></a>
+      <nav aria-label="Page navigation">
+        <a href="#overview">Overview</a>
+        <a href="#optimization">Method</a>
+        <a href="#results">Results</a>
+        <a href="#citation">Citation</a>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch color theme" hidden><svg
+            class="moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+            aria-hidden="true">
+            <path d="M20 15.3A8.5 8.5 0 0 1 8.7 4a8.5 8.5 0 1 0 11.3 11.3Z" />
+          </svg><svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+            aria-hidden="true">
+            <circle cx="12" cy="12" r="3.7" />
+            <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+          </svg></button>
       </nav>
-
-      <div class="sidebar__foot">
-        <p>arXiv:2601.09698 &middot; 2026</p>
-        <p><a href="https://github.com/wngTn/COMPOSE">github.com/wngTn/COMPOSE</a></p>
-      </div>
-    </aside>
-
-    <!-- =================== MAIN =================== -->
-    <main class="main" id="top">
-
-      <!-- ---------- MOBILE "ON THIS PAGE" CHIP NAV (shown < 960px) ---------- -->
-      <nav class="mobile-nav" aria-label="On this page">
-        <div class="mobile-nav__scroll">
-          <a class="mobile-nav__link" href="#abstract">01 Abstract</a>
-          <a class="mobile-nav__link" href="#teaser">02 Overview</a>
-          <a class="mobile-nav__link" href="#results-highlight">03 Results</a>
-          <a class="mobile-nav__link" href="#method">04 Method</a>
-          <a class="mobile-nav__link" href="#benchmarks">05 Benchmarks</a>
-          <a class="mobile-nav__link" href="#qualitative">06 Qualitative</a>
-          <a class="mobile-nav__link" href="#scalability">07 Scalability</a>
-          <a class="mobile-nav__link" href="#citation">08 Citation</a>
-        </div>
-      </nav>
-
-      <!-- ---------- HERO ---------- -->
-      <header class="hero section" id="hero">
-        <div class="hero__venue">
-          <span class="tag tag--accent">Preprint</span>
-          <span class="tag">arXiv:2601.09698</span>
-          <span class="tag">2026</span>
-        </div>
-
-        <h1 class="hero__title">
-          <span class="lead">COMPOSE</span>
-          <span class="rest">Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation</span>
+    </header>
+    <main id="main">
+      <section class="hero" aria-labelledby="paper-title">
+        <p class="publication-line">NeurIPS 2026</p>
+        <h1 id="paper-title">
+          <span class="project-name">COM<span>POSE</span></span>: Hypergraph Cover Optimization
+          <span class="title-sub">for Multi-view 3D Human Pose Estimation</span>
         </h1>
-
-        <ul class="hero__chips" aria-label="Key features">
-          <li class="tag tag--good">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Training-free
-          </li>
-          <li class="tag tag--good">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Off-the-shelf 2D detectors
-          </li>
-          <li class="tag tag--violet">ILP + BP</li>
-          <li class="tag tag--accent">~5 ms per frame</li>
-        </ul>
-
-        <p class="hero__tldr">
-          Prior optimization methods match cameras <b>pairwise</b> and then stitch those
-          matches together, which becomes brittle when views are occluded or noisy. COMPOSE instead
-          matches each person across <b>all views at once</b>, framing the problem as a
-          <b>weighted exact cover over a hypergraph</b>. An ILP solves it exactly, while Belief
-          Propagation gives an answer in milliseconds on the GPU. No training is involved.
-        </p>
-
-        <ul class="authors">
-          <li class="author">
-            <img class="author__avatar" src="./static/images/authors/wang.jpg" alt="Portrait of Tony Danjun Wang" width="44" height="44" loading="lazy" />
-            <span>
-              <a class="author__name" href="https://wngtn.github.io">Tony Danjun Wang<span class="author__sup">1,2</span></a>
-            </span>
-          </li>
-          <li class="author">
-            <img class="author__avatar" src="./static/images/authors/birdal.webp" alt="Portrait of Tolga Birdal" width="44" height="44" loading="lazy" />
-            <span>
-              <a class="author__name" href="https://tolgabirdal.github.io">Tolga Birdal<span class="author__sup">3</span></a>
-            </span>
-          </li>
-          <li class="author">
-            <img class="author__avatar" src="./static/images/authors/navab.jpg" alt="Portrait of Nassir Navab" width="44" height="44" loading="lazy" />
-            <span>
-              <a class="author__name" href="https://www.professoren.tum.de/en/navab-nassir">Nassir Navab<span class="author__sup">1,2</span></a>
-            </span>
-          </li>
-          <li class="author">
-            <img class="author__avatar" src="./static/images/authors/bastian.jpg" alt="Portrait of Lennart Bastian" width="44" height="44" loading="lazy" />
-            <span>
-              <a class="author__name" href="https://bastianlb.github.io">Lennart Bastian<span class="author__sup">1,2,3</span></a>
-            </span>
-          </li>
-        </ul>
-
-        <ul class="affiliations" aria-label="Author affiliations">
-          <li><span class="mark">1</span> Technical University of Munich (TUM)</li>
-          <li><span class="mark">2</span> Munich Center for Machine Learning (MCML)</li>
-          <li><span class="mark">3</span> Imperial College London</li>
-        </ul>
-
-        <div class="btn-row">
-          <a class="btn btn--accent" href="https://arxiv.org/abs/2601.09698">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5Zm0 7.6L4.7 6 12 2.4 19.3 6 12 9.6ZM2 17l10 5 10-5v-7l-10 5L2 10v7Z"/></svg>
-            arXiv
-          </a>
-          <a class="btn" href="https://arxiv.org/pdf/2601.09698">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm8 1.5V8h4.5L14 3.5ZM8 12h8v1.6H8V12Zm0 3.2h8v1.6H8v-1.6Z"/></svg>
-            PDF
-          </a>
-          <a class="btn btn--ghost" href="https://github.com/wngTn/COMPOSE">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.05.78 2.12v3.14c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
-            Code
-          </a>
-        </div>
-      </header>
-
-      <!-- ---------- ABSTRACT ---------- -->
-      <section class="section" id="abstract">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-            01 — Abstract
-          </span>
-        </div>
-
-        <!-- Colored one-line TL;DR carrying the payoff -->
-        <p class="callout callout--good">
-          COMPOSE matches whole multi-view hypotheses at once rather than stitching pairwise
-          links, so it keeps the correspondences that pairwise methods lose under occlusion — and
-          it trains nothing.
-        </p>
-
-        <!-- Scannable labelled bullets with leading icons -->
-        <ul class="keypoints">
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
-            </span>
-            <span class="kp__body"><span class="kp__label">Problem</span> Matching cameras two at a time is fragile under occlusion and noisy detections. One bad local match can corrupt the whole global solution.</span>
-          </li>
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2h6c0-.8.4-1.5 1-2A7 7 0 0 0 12 2Z"/></svg>
-            </span>
-            <span class="kp__body"><span class="kp__label">Idea</span> Match every detection at once as one weighted exact cover over a hypergraph of person hypotheses, instead of resolving view pairs one by one.</span>
-          </li>
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4M5 12V5a2 2 0 0 1 2-2h7l5 5v3M9 21l-2-3 2-3M15 15l2 3-2 3M11 14l2 8"/></svg>
-            </span>
-            <span class="kp__body"><span class="kp__label">Solvers</span> Geometric pruning first trims the candidate hyperedges. An ILP then solves the cover exactly, or Belief Propagation solves it at scale on the GPU.</span>
-          </li>
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-5 4 3 7-8M14 4h5v5"/></svg>
-            </span>
-            <span class="kp__body"><span class="kp__label">Result</span> state of the art among optimization-based methods, and ahead of recent self-supervised ones (numbers below).</span>
-          </li>
-        </ul>
-
-        <!-- Full original abstract, collapsed -->
-        <details class="disclosure">
-          <summary>Read the full abstract</summary>
-          <div class="prose">
-            <p>3D human pose estimation from sparse multi-view camera rigs is an essential task for numerous applications, including action recognition, sports analysis, and human-robot interaction. While learned methods dominate the field on benchmarks, they require large annotated datasets; training-free optimization-based methods remain promising as they circumvent 3D supervision by solving a correspondence problem across views from 2D detections.</p>
-            <p>Existing combinatorial formulations rely on <strong>pairwise associations</strong> to model this correspondence problem and enforce global consistency across views only as a downstream constraint. However, reconciling locally plausible pairwise matches becomes brittle under occlusion and noisy detections, where local errors propagate globally.</p>
-            <p>We propose <strong>COMPOSE</strong>, which recasts multi-view 3D human pose estimation as a <strong>weighted exact-cover optimization</strong> over a hypergraph of person hypotheses. Our formulation replaces pairwise association and post-hoc consistency enforcement with a single global combinatorial objective. To address the exponentially large candidate space, we introduce a geometric pruning strategy alongside two complementary solvers: an exact <strong>Integer Linear Programming</strong> formulation and a scalable relaxation via <strong>Belief Propagation</strong>.</p>
-            <p>Without any <span class="hl">3D supervision</span>, COMPOSE improves average precision by up to <span class="hl hl--good">31 points</span> over the best optimization-based method and <span class="hl hl--good">13 points</span> over self-supervised learned methods, demonstrating the effectiveness of higher-order combinatorial association for <span class="hl">training-free</span> multi-view 3D human pose estimation.</p>
+        <div class="paper-details">
+          <div class="people">
+            <div class="authors">
+              <div class="author"><a href="https://wngtn.github.io/" target="_blank" rel="noopener noreferrer"><img
+                    class="author-portrait" src="static/images/authors/wang-216.webp" width="88" height="88" alt=""
+                    decoding="async"><span>Tony Danjun Wang<sup>1,2</sup></span></a></div>
+              <div class="author"><a href="https://tolgabirdal.github.io/" target="_blank"
+                  rel="noopener noreferrer"><img class="author-portrait" src="static/images/authors/birdal-216.webp"
+                    width="88" height="88" alt="" decoding="async"><span>Tolga Birdal<sup>3</sup></span></a></div>
+              <div class="author"><a href="https://www.professoren.tum.de/en/navab-nassir" target="_blank"
+                  rel="noopener noreferrer"><img class="author-portrait" src="static/images/authors/navab-216.webp"
+                    width="88" height="88" alt="" decoding="async"><span>Nassir Navab<sup>1,2</sup></span></a></div>
+              <div class="author"><a href="https://bastianlb.github.io/" target="_blank" rel="noopener noreferrer"><img
+                    class="author-portrait" src="static/images/authors/bastian-216.webp" width="88" height="88" alt=""
+                    decoding="async"><span>Lennart Bastian<sup>1,2,3</sup></span></a></div>
+            </div>
+            <p class="affiliations"><span><sup>1</sup> Technical University of Munich</span><span><sup>2</sup> Munich
+                Center for Machine Learning</span><span><sup>3</sup> Imperial College London</span></p>
           </div>
-        </details>
-      </section>
-
-      <!-- ---------- TEASER / OVERVIEW ---------- -->
-      <section class="section" id="teaser">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5 11 15M15.5 7.5 13 15"/></svg>
-            02 — Overview
-          </span>
-          <h2 class="section__title">Why higher-order matching helps</h2>
+          <div class="resources" aria-label="Publication resources">
+            <a class="resource-button arxiv-button" href="https://arxiv.org/abs/2601.09698" target="_blank"
+              rel="noopener noreferrer"><img src="static/images/arxiv-logomark.svg" width="15" height="20" alt="">
+              arXiv</a>
+            <a class="resource-button" href="https://arxiv.org/pdf/2601.09698" target="_blank"
+              rel="noopener noreferrer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                aria-hidden="true">
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5M9 13h6M9 17h6" />
+              </svg> PDF</a>
+            <a class="resource-button" href="https://github.com/wngTn/COMPOSE" target="_blank"
+              rel="noopener noreferrer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                aria-hidden="true">
+                <path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16" />
+              </svg> Code</a>
+          </div>
         </div>
-        <figure class="figure figure--video">
-          <div class="video-wrap">
-            <video class="teaser-video" tabindex="0" autoplay loop muted playsinline preload="auto"
-                   poster="./static/videos/teaser-poster.jpg"
-                   aria-label="Animated split-screen comparison: pairwise matching is locally consistent but globally inconsistent and yields a wrong 3D pose, while COMPOSE's hyperedge exact-cover recovers the correct pose for everyone.">
-              <source src="./static/videos/teaser.webm" type="video/webm" />
-              <source src="./static/videos/teaser.mp4" type="video/mp4" />
+        <figure class="teaser">
+          <div class="video-frame" id="teaser-player">
+            <video id="teaser-video" controls controlslist="nodownload" autoplay muted playsinline loop preload="none"
+              width="1920" height="1080"
+              aria-label="COMPOSE teaser: pairwise matching on the left yields a wrong 3D pose, while the hypergraph cover on the right recovers every person"
+              aria-describedby="teaser-caption">
+              <!-- Before source selection, hand autoplay to the visibility-aware player. -->
+              <script>document.currentScript.parentElement.autoplay = false;</script>
+              <source src="static/videos/teaser.mp4?v=2" type="video/mp4">
+              <source src="static/videos/teaser.webm?v=2" type="video/webm">
             </video>
-            <span class="video-status" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></span>
+            <button class="video-start" id="video-start" type="button" aria-label="Play COMPOSE teaser" hidden><svg
+                viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m9 5 11 7-11 7z" fill="currentColor" />
+              </svg></button>
+            <div class="video-controls" id="video-controls" hidden>
+              <button class="player-button" id="video-toggle" type="button" aria-label="Play teaser"><svg
+                  class="play-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m8 5 11 7-11 7z" fill="currentColor" />
+                </svg><svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 5h4v14H6zm8 0h4v14h-4z" fill="currentColor" />
+                </svg></button>
+              <span class="video-time" id="video-time">0:00</span>
+              <input id="video-seek" type="range" min="0" max="57" step="0.1" value="0" aria-label="Video position"
+                aria-valuetext="0 seconds of 57 seconds">
+              <span class="video-duration" id="video-duration">0:57</span>
+              <button class="player-button" id="video-fullscreen" type="button" aria-label="Enter video fullscreen"><svg
+                  viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                  <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
+                </svg></button>
+            </div>
           </div>
-          <input type="range" class="video-scrub" min="0" max="100" value="0" step="any" aria-label="Seek the teaser video" />
-          <figcaption>
-            <b>Pairwise matching</b> links view-pairs in isolation: each match can look consistent,
-            yet the pairwise matches together cannot be one person, so a mismatched correspondence triangulates
-            to a wrong 3D pose. <b>COMPOSE</b> scores whole multi-view hypotheses and selects one
-            global exact-cover, recovering the correct pose for everyone with nothing to reconcile.
-            CMU&nbsp;Panoptic, 5&nbsp;views.
-          </figcaption>
-        </figure>
-        <figure class="figure teaser">
-          <!-- Native recomposed teaser: 2 rows (prev / ours) x 3 stage columns -->
-          <div class="teaser__grid" role="group" aria-label="Two-row comparison of previous approaches and COMPOSE across three stages: graph construction, correspondence matching, and pose triangulation.">
-            <!-- empty top-left corner spacer + three stage headers -->
-            <span class="teaser__corner" aria-hidden="true"></span>
-            <p class="teaser__stage"><span class="teaser__step">1</span> Graph construction</p>
-            <p class="teaser__stage"><span class="teaser__step">2</span> Correspondence matching</p>
-            <p class="teaser__stage"><span class="teaser__step">3</span> Pose triangulation</p>
-
-            <!-- Row 1: previous approaches -->
-            <p class="teaser__rowlabel teaser__rowlabel--prev">Previous approaches</p>
-            <img class="teaser__panel" src="./static/images/teaser/prev-1.jpg" alt="Previous approaches, graph construction: detections across views form a graph of pairwise edges, with geometrically consistent relations in green and inconsistent ones in red." width="1100" height="660" loading="lazy" />
-            <img class="teaser__panel" src="./static/images/teaser/prev-2.jpg" alt="Previous approaches, correspondence matching: pairwise edges are filtered and matched independently between view pairs, leaving inconsistent matches in red." width="1100" height="660" loading="lazy" />
-            <img class="teaser__panel" src="./static/images/teaser/prev-3.jpg" alt="Previous approaches, triangulation: triangulated 3D skeletons recovered after stitching pairwise matches." width="1100" height="660" loading="lazy" />
-
-            <!-- Row 2: COMPOSE (ours) -->
-            <p class="teaser__rowlabel teaser__rowlabel--ours">COMPOSE (ours)</p>
-            <img class="teaser__panel" src="./static/images/teaser/ours-1.jpg" alt="COMPOSE, graph construction: detections across all views form a V-partite hypergraph, with geometrically consistent multi-view hyperedges in green and inconsistent ones in red." width="1100" height="660" loading="lazy" />
-            <img class="teaser__panel" src="./static/images/teaser/ours-2.jpg" alt="COMPOSE, correspondence matching: a single global hypergraph cover is selected, keeping only the consistent green hyperedges across every view at once." width="1100" height="660" loading="lazy" />
-            <img class="teaser__panel" src="./static/images/teaser/ours-3.jpg" alt="COMPOSE, triangulation: 3D skeletons triangulated from the globally consistent hypergraph cover." width="1100" height="660" loading="lazy" />
-          </div>
-          <figcaption>
-            <span class="legend-row">
-              <span class="legend"><span class="swatch swatch--good" aria-hidden="true"></span>consistent</span>
-              <span class="legend"><span class="swatch swatch--bad" aria-hidden="true"></span>inconsistent</span>
-            </span>
-            <br />
-            <b>Previous approaches filter pairwise edges. COMPOSE filters hyperedges instead, then
-            selects one global cover and triangulates from it.</b>
+          <figcaption id="teaser-caption">
+            <span class="caption-title">On the left,</span> pairwise matches can fit the geometry of two views yet mix
+            up people when combined.
+            <span class="caption-title">On the right,</span> COMPOSE selects hyperedges that are geometrically
+            consistent
+            across views, recovering one 3D pose per person.
           </figcaption>
         </figure>
       </section>
 
-      <!-- ---------- HEADLINE NUMBERS ---------- -->
-      <section class="section" id="results-highlight">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18M7 15l4-5 4 3 5-7"/></svg>
-            03 — Headline results
-          </span>
-          <h2 class="section__title">Headline results on CMU Panoptic</h2>
-          <p class="prose">Evaluated on CMU Panoptic with the same 2D detector as the strongest optimization baseline.</p>
+      <section class="introduction" id="overview" aria-labelledby="intro-title">
+        <h2 id="intro-title">Matching Every View at Once</h2>
+        <div class="prose">
+          <p>Traditional approaches estimate pairwise correspondences and then synchronize them across views.
+            In COMPOSE, we formulate multi-view person matching as a
+            <a href="https://en.wikipedia.org/wiki/Exact_cover" target="_blank" rel="noopener noreferrer">weighted exact cover</a>
+            over a hypergraph. Each hyperedge represents a 3D person hypothesis. The objective selects a globally
+            consistent partition based on how well each hypothesized pose explains its detections across views.
+            In <a id="related-work" href="https://wngtn.github.io/DisPOSE/" target="_blank" rel="noopener noreferrer">DisPOSE (ICML&nbsp;2026)</a>,
+            we build on this formulation by learning to infer correspondences through projected diffusion over a
+            continuous relaxation of the assignment space.</p>
         </div>
-        <div class="stats">
-          <div class="stat stat--good">
-            <div class="stat__num" data-count="31" data-decimals="0" data-prefix="+"><span class="glyph" aria-hidden="true">&#9650;</span><span class="stat__value">+31</span><span class="unit">AP<sub>25</sub></span></div>
-            <p class="stat__label">over the best optimization-based method <b>(MvPose 37.63 &rarr; COMPOSE-BP 68.88)</b></p>
-          </div>
-          <div class="stat stat--good">
-            <div class="stat__num" data-count="13" data-decimals="0" data-prefix="+"><span class="glyph" aria-hidden="true">&#9650;</span><span class="stat__value">+13</span><span class="unit">AP<sub>25</sub></span></div>
-            <p class="stat__label">over the self-supervised SelfPose3d <b>(55.13)</b></p>
-          </div>
-          <div class="stat stat--amber">
-            <div class="stat__num" data-count="22.78" data-decimals="2" data-prefix=""><span class="glyph" aria-hidden="true">&#9660;</span><span class="stat__value">22.78</span><span class="unit">mm</span></div>
-            <p class="stat__label">MPJPE on CMU Panoptic — below the best optimization baseline (MvPose 26.46)</p>
-          </div>
+        <div class="match-controls" id="match-controls" hidden>
+          <svg class="match-gesture" viewBox="0 0 46 26" width="46" height="26" fill="none" stroke="currentColor"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 14 C9 21 24 21 34 12 C40 3 14 4 7 11" opacity=".23" />
+            <path class="gesture-trace" d="M6 14 C9 21 24 21 34 12" pathLength="1" />
+            <g class="gesture-tip">
+              <g class="gesture-mouse" transform="rotate(-16)">
+                <rect x="-4.5" y="-7.5" width="9" height="15" rx="4.5" />
+                <path d="M0 -4.5v3" />
+              </g>
+              <circle class="gesture-touch" r="3.75" />
+            </g>
+          </svg>
+          <span id="match-help">Drag either view to rotate · Scroll to zoom</span>
+          <span id="match-keys" class="visually-hidden">Use arrow keys to rotate, plus and minus to zoom, or Home to
+            reset both figures.</span>
+          <button type="button" class="match-reset" hidden>Reset view</button>
+        </div>
+        <div class="match-comparison" id="matching-figures" data-model="static/models/matching-figures.glb">
+          <figure>
+            <div class="match-view" data-scene="Pairwise">
+              <picture>
+                <source type="image/webp"
+                  srcset="static/images/teaser/prev-1-600.webp 600w, static/images/teaser/prev-1.webp 1100w"
+                  sizes="auto, (max-width: 600px) calc(100vw - 24px), (max-width: 847px) calc(100vw - 64px), (max-width: 1183px) calc(50vw - 44px), 548px">
+                <img src="static/images/teaser/prev-1.jpg" width="1100" height="660" loading="lazy" draggable="false"
+                  alt="A graph connects 2D detections between pairs of camera views.">
+              </picture>
+            </div>
+            <figcaption><span class="caption-title">Pairwise matching</span>
+              Each edge represents a candidate correspondence between two views. Green indicates geometric
+              agreement and red indicates disagreement.</figcaption>
+          </figure>
+          <figure>
+            <div class="match-view" data-scene="Compose">
+              <picture>
+                <source type="image/webp"
+                  srcset="static/images/teaser/ours-1-600.webp 600w, static/images/teaser/ours-1.webp 1100w"
+                  sizes="auto, (max-width: 600px) calc(100vw - 24px), (max-width: 847px) calc(100vw - 64px), (max-width: 1183px) calc(50vw - 44px), 548px">
+                <img src="static/images/teaser/ours-1.jpg" width="1100" height="660" loading="lazy" draggable="false"
+                  alt="Each hyperedge groups 2D detections across views into a candidate 3D person hypothesis.">
+              </picture>
+            </div>
+            <figcaption><span class="caption-title">COMPOSE</span>
+              Each hyperedge represents a candidate 3D person hypothesis. Its color indicates geometric
+              consistency across the views it contains.</figcaption>
+          </figure>
         </div>
       </section>
 
-      <!-- ---------- METHOD ---------- -->
-      <section class="section" id="method">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3.2"/></svg>
-            04 — Method
-          </span>
-          <h2 class="section__title">Method: a single global hypergraph cover</h2>
-        </div>
-
-        <!-- Bullets mirror the pipeline figure stages, in figure order -->
-        <ul class="keypoints">
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 11 15.8M15.8 7.2 13 15.8M8.5 6h7"/></svg>
-            </span>
-            <span class="kp__body"><strong>Hypergraph construction.</strong> Each hyperedge picks one detection per camera view to form a single multi-view person hypothesis, giving a V-partite (V camera views) hypergraph over all detections.</span>
-          </li>
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18l-7 8v6l-4 2v-8L3 4Z"/></svg>
-            </span>
-            <span class="kp__body"><strong>Geometric pruning.</strong> A memory-bounded builder grows the hypergraph level by level, avoiding the O((N+1)<sup>V</sup>) blow-up, and keeps only hyperedges whose multi-view reprojection cost stays low (reprojection cost C(e) below a threshold &tau;).</span>
-          </li>
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12V4a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v8M4 12h16M12 12v9M12 21l3-3M12 21l-3-3"/></svg>
-            </span>
-            <span class="kp__body"><strong>Correspondence estimation.</strong> Choose a weighted exact cover that assigns every detection to one person, solved exactly by ILP or at scale by Belief Propagation.</span>
-          </li>
-          <li>
-            <span class="kp__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 21 7v10l-9 5-9-5V7l9-5Z"/><path d="M12 2v20M21 7l-9 5-9-5"/></svg>
-            </span>
-            <span class="kp__body"><strong>Triangulation.</strong> The chosen correspondences are ray-triangulated into 3D skeletons, using nothing beyond 2D detections and camera calibration.</span>
-          </li>
-        </ul>
-
-        <!-- complementary solvers -->
-        <div class="features">
-          <div class="feature feature--exact">
-            <h4>
-              <span class="feature__icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
-              </span>
-              COMPOSE-ILP <span class="badge">exact</span>
-            </h4>
-            <p>Finds the global optimum of the weighted exact cover with branch-and-cut Integer Linear Programming.</p>
-          </div>
-          <div class="feature feature--scalable">
-            <h4>
-              <span class="feature__icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>
-              </span>
-              COMPOSE-BP <span class="badge">scalable · GPU</span>
-            </h4>
-            <p>Relaxes the same problem and runs it as loopy Belief Propagation in batched GPU tensor operations.</p>
-          </div>
-        </div>
-
-        <!-- full pipeline figure -->
-        <h3 class="eyebrow" style="margin-top: var(--s-5);">The full pipeline</h3>
-        <figure class="figure figure--pipeline">
-          <img src="./static/images/pipeline.png"
-               alt="COMPOSE pipeline, left to right: multi-view RGB, 2D pose detection, a pruned V-partite hypergraph, exact-cover matching by ILP or Belief Propagation, then triangulation to 3D skeletons."
-               width="2600" height="874" loading="lazy" />
-          <figcaption>
-            The COMPOSE pipeline: multi-view RGB inputs &rarr; 2D pose detection &rarr; weighted
-            hypergraph construction with geometric pruning (C(e) &le; &tau;) &rarr; correspondence
-            estimation as a weighted exact cover, solved by ILP or Belief Propagation &rarr;
-            ray-based triangulation into 3D skeletons.
-          </figcaption>
-        </figure>
-      </section>
-
-      <!-- ---------- BENCHMARKS ---------- -->
-      <section class="section" id="benchmarks">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
-            05 — Benchmarks
-          </span>
-          <h2 class="section__title">Full benchmark results</h2>
-        </div>
-
-        <!-- Plain-language takeaway above the table -->
-        <p class="callout">
-          The gain concentrates at <b>AP<sub>25</sub></b>, the strictest threshold, where one
-          wrong cross-view match ruins the pose — so precise association is exactly what COMPOSE
-          buys: it nearly doubles the best optimization baseline there
-          (<span class="hl">37.63 → 68.88</span>), while AP<sub>50</sub> and up are already
-          saturated.
-        </p>
-
-        <!-- TABLE 1: CMU Panoptic -->
-        <div class="table-wrap">
-          <table class="data">
-            <caption><b>CMU Panoptic.</b> AP / Recall higher is better; MPJPE (mm) lower is better. COMPOSE rows highlighted; best optimization-based value per column is marked &#9650;.</caption>
-            <thead>
-              <tr>
-                <th scope="col">Method</th>
-                <th scope="col">AP<sub>25</sub> &uarr;</th>
-                <th scope="col">AP<sub>50</sub> &uarr;</th>
-                <th scope="col">AP<sub>100</sub> &uarr;</th>
-                <th scope="col">AP<sub>150</sub> &uarr;</th>
-                <th scope="col">R@500 &uarr;</th>
-                <th scope="col">MPJPE &darr;</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr class="group group--sup"><th scope="rowgroup" colspan="7">Fully-supervised</th></tr>
-              <tr class="band--sup">
-                <th scope="row"><a class="ref-link" href="https://github.com/jiahaoLjh/PlaneSweepPose" target="_blank" rel="noopener noreferrer">Plane Sweep Pose</a></th>
-                <td>92.12</td><td>98.96</td><td>99.81</td><td>99.84</td><td class="na">—</td><td>16.78</td>
-              </tr>
-              <tr class="band--sup">
-                <th scope="row"><a class="ref-link" href="https://github.com/wusize/multiview_pose" target="_blank" rel="noopener noreferrer">Wu et al.</a></th>
-                <td>93.93</td><td>98.93</td><td>99.78</td><td>99.90</td><td>99.97</td><td>15.63</td>
-              </tr>
-              <tr class="band--sup">
-                <th scope="row"><a class="ref-link" href="https://github.com/rccchoudhury/tempo" target="_blank" rel="noopener noreferrer">TEMPO</a></th>
-                <td>89.01</td><td>99.08</td><td>99.76</td><td>99.93</td><td class="na">—</td><td>14.68</td>
-              </tr>
-              <tr class="band--sup">
-                <th scope="row"><a class="ref-link" href="https://doi.org/10.1007/978-3-031-73383-3_19" target="_blank" rel="noopener noreferrer">VoxelPose + 3DSA</a></th>
-                <td>94.20</td><td>98.49</td><td>99.21</td><td>99.31</td><td class="na">—</td><td>13.98</td>
-              </tr>
-
-              <tr class="group group--self"><th scope="rowgroup" colspan="7">Self-supervised</th></tr>
-              <tr class="band--self">
-                <th scope="row"><a class="ref-link" href="https://github.com/CAMMA-public/SelfPose3d" target="_blank" rel="noopener noreferrer">SelfPose3d</a></th>
-                <td>55.13</td><td>96.44</td><td>98.46</td><td>98.98</td><td>99.60</td><td>24.47</td>
-              </tr>
-              <tr class="band--self">
-                <th scope="row"><a class="ref-link" href="https://doi.org/10.1145/3746027.3755531" target="_blank" rel="noopener noreferrer">DSP</a> <span class="na">(†, 9 temporal frames)</span></th>
-                <td>57.60</td><td>86.10</td><td>94.00</td><td class="na">—</td><td class="na">—</td><td>23.10</td>
-              </tr>
-
-              <tr class="group group--opt"><th scope="rowgroup" colspan="7">Optimization-based (training-free)</th></tr>
-              <tr class="band--opt">
-                <th scope="row"><a class="ref-link" href="https://github.com/ErikGartner/actor" target="_blank" rel="noopener noreferrer">ACTOR</a></th>
-                <td class="na">—</td><td class="na">—</td><td class="na">—</td><td class="na">—</td><td class="na">—</td><td>168.40</td>
-              </tr>
-              <tr class="band--opt">
-                <th scope="row"><a class="ref-link" href="https://github.com/zju3dv/mvpose" target="_blank" rel="noopener noreferrer">MvPose</a> <span class="na">(‡, same 2D detector)</span></th>
-                <td>37.63</td><td>95.70</td><td>97.84</td><td>98.28</td><td>99.60</td><td>26.46</td>
-              </tr>
-              <tr class="ours band--opt">
-                <th scope="row">COMPOSE-ILP <span class="ours-flag">Ours</span></th>
-                <td>66.70</td><td>98.23</td><td class="best">99.43</td><td class="best">99.62</td><td class="best">99.81</td><td class="best">22.78</td>
-              </tr>
-              <tr class="ours band--opt">
-                <th scope="row">COMPOSE-BP <span class="ours-flag">Ours</span></th>
-                <td class="best">68.88</td><td class="best">98.37</td><td>99.42</td><td>99.61</td><td class="best">99.81</td><td class="best">22.78</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="table-note">
-          <span class="key">†</span> DSP uses 9 temporal frames. <span class="key">‡</span> MvPose uses the same 2D detector as COMPOSE.
-          &#9650; = best among optimization-based methods. <span class="key">R@500</span> = Recall@500 mm.
-        </p>
-
-        <!-- Plain-language takeaway above the generalization table -->
-        <p class="callout" style="margin-top: var(--s-5);">
-          <b>On the sparse 4-view CMU3 setup, COMPOSE reaches <span class="hl">74.43 mAP</span>,
-          beating the self-supervised <span class="hl">SelfPose3d (61.43)</span></b> without
-          training a pose model of its own.
-        </p>
-
-        <!-- TABLE 2: Generalization across camera setups -->
-        <div class="table-wrap">
-          <table class="data">
-            <caption><b>Generalization across camera setups (CMU Panoptic).</b> Same model, no retraining — only the number and placement of cameras change. mAP and Recall@500 mm higher is better. COMPOSE rows highlighted; best optimization-based value per column is marked &#9650;.</caption>
-            <thead>
-              <tr class="subhead">
-                <th scope="col" rowspan="2" style="text-align:left;">Method</th>
-                <th scope="colgroup" colspan="2">CMU1 (7 cams)</th>
-                <th scope="colgroup" colspan="2">CMU2 (7 cams)</th>
-                <th scope="colgroup" colspan="2">CMU3 (4 cams)</th>
-                <th scope="colgroup" colspan="2">CMU4 (4 cams)</th>
-              </tr>
-              <tr>
-                <th scope="col">mAP &uarr;</th><th scope="col">R@500 &uarr;</th>
-                <th scope="col">mAP &uarr;</th><th scope="col">R@500 &uarr;</th>
-                <th scope="col">mAP &uarr;</th><th scope="col">R@500 &uarr;</th>
-                <th scope="col">mAP &uarr;</th><th scope="col">R@500 &uarr;</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr class="group group--self"><th scope="rowgroup" colspan="9">Self-supervised</th></tr>
-              <tr class="band--self">
-                <th scope="row"><a class="ref-link" href="https://github.com/CAMMA-public/SelfPose3d" target="_blank" rel="noopener noreferrer">SelfPose3d</a></th>
-                <td>74.50</td><td>97.98</td>
-                <td>59.06</td><td>94.32</td>
-                <td>61.43</td><td>83.96</td>
-                <td>62.85</td><td>98.32</td>
-              </tr>
-
-              <tr class="group group--opt"><th scope="rowgroup" colspan="9">Optimization-based</th></tr>
-              <tr class="band--opt">
-                <th scope="row"><a class="ref-link" href="https://github.com/zju3dv/mvpose" target="_blank" rel="noopener noreferrer">MvPose</a></th>
-                <td>84.62</td><td>99.53</td>
-                <td>80.07</td><td>99.37</td>
-                <td>59.74</td><td class="best">98.80</td>
-                <td>74.85</td><td>98.59</td>
-              </tr>
-              <tr class="ours band--opt">
-                <th scope="row">COMPOSE-ILP <span class="ours-flag">Ours</span></th>
-                <td class="best">88.49</td><td class="best">99.61</td>
-                <td class="best">84.45</td><td class="best">99.58</td>
-                <td>73.83</td><td>98.40</td>
-                <td class="best">80.17</td><td class="best">99.31</td>
-              </tr>
-              <tr class="ours band--opt">
-                <th scope="row">COMPOSE-BP <span class="ours-flag">Ours</span></th>
-                <td>88.10</td><td>99.45</td>
-                <td>84.34</td><td>99.41</td>
-                <td class="best">74.43</td><td>98.39</td>
-                <td>79.60</td><td class="best">99.31</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="table-note">
-          CMU1/CMU2 use 7 cameras; CMU3/CMU4 use 4 cameras with different placements.
-          &#9650; = best among optimization-based methods. <span class="key">R@500</span> = Recall@500 mm.
-        </p>
-
-        <!-- Old Shelf & Campus PCP table preserved, collapsed -->
-        <details class="disclosure disclosure--table">
-          <summary>Also evaluated on Shelf &amp; Campus (PCP)</summary>
-          <div class="table-wrap">
-            <table class="data">
-              <caption><b>Shelf &amp; Campus.</b> Percentage of Correct Parts (PCP %, higher is better). COMPOSE rows highlighted; best optimization-based value per column is marked &#9650;.</caption>
-              <thead>
-                <tr class="subhead">
-                  <th scope="col" rowspan="2" style="text-align:left;">Method</th>
-                  <th scope="colgroup" colspan="4">Shelf</th>
-                  <th scope="colgroup" colspan="4">Campus</th>
-                </tr>
-                <tr>
-                  <th scope="col">A1</th><th scope="col">A2</th><th scope="col">A3</th><th scope="col">Avg</th>
-                  <th scope="col">A1</th><th scope="col">A2</th><th scope="col">A3</th><th scope="col">Avg</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr class="group group--sup"><th scope="rowgroup" colspan="9">Fully-supervised</th></tr>
-                <tr class="band--sup">
-                  <th scope="row"><a class="ref-link" href="https://github.com/microsoft/voxelpose-pytorch" target="_blank" rel="noopener noreferrer">VoxelPose</a></th>
-                  <td>99.3</td><td>94.1</td><td>97.6</td><td>97.0</td>
-                  <td>97.6</td><td>93.8</td><td>98.8</td><td>96.7</td>
-                </tr>
-                <tr class="band--sup">
-                  <th scope="row"><a class="ref-link" href="https://github.com/wusize/multiview_pose" target="_blank" rel="noopener noreferrer">Wu et al.</a></th>
-                  <td>99.3</td><td>96.5</td><td>97.3</td><td>97.7</td>
-                  <td class="na">—</td><td class="na">—</td><td class="na">—</td><td class="na">—</td>
-                </tr>
-                <tr class="band--sup">
-                  <th scope="row"><a class="ref-link" href="https://github.com/rccchoudhury/tempo" target="_blank" rel="noopener noreferrer">TEMPO</a></th>
-                  <td>99.3</td><td>95.1</td><td>97.8</td><td>97.4</td>
-                  <td>97.7</td><td>95.5</td><td>97.9</td><td>97.3</td>
-                </tr>
-
-                <tr class="group group--self"><th scope="rowgroup" colspan="9">Self-supervised</th></tr>
-                <tr class="band--self">
-                  <th scope="row"><a class="ref-link" href="https://github.com/CAMMA-public/SelfPose3d" target="_blank" rel="noopener noreferrer">SelfPose3d</a></th>
-                  <td>97.2</td><td>90.3</td><td>97.9</td><td>95.1</td>
-                  <td>92.5</td><td>82.2</td><td>89.2</td><td>87.9</td>
-                </tr>
-
-                <tr class="group group--opt"><th scope="rowgroup" colspan="9">Optimization-based</th></tr>
-                <tr class="band--opt">
-                  <th scope="row"><a class="ref-link" href="https://www.cv-foundation.org/openaccess/content_cvpr_2014/html/Belagiannis_3D_Pictorial_Structures_2014_CVPR_paper.html" target="_blank" rel="noopener noreferrer">3DPS</a></th>
-                  <td>75.3</td><td>69.7</td><td>87.6</td><td>77.5</td>
-                  <td>93.5</td><td>75.7</td><td>84.4</td><td>84.5</td>
-                </tr>
-                <tr class="band--opt">
-                  <th scope="row"><a class="ref-link" href="https://github.com/zju3dv/mvpose" target="_blank" rel="noopener noreferrer">MvPose</a></th>
-                  <td>98.8</td><td class="best">94.1</td><td class="best">97.8</td><td class="best">96.9</td>
-                  <td>97.6</td><td>93.3</td><td>98.0</td><td>96.3</td>
-                </tr>
-                <tr class="ours band--opt">
-                  <th scope="row">COMPOSE-ILP <span class="ours-flag">Ours</span></th>
-                  <td class="best">99.8</td><td>92.4</td><td>96.3</td><td>96.2</td>
-                  <td class="best">99.4</td><td class="best">94.3</td><td class="best">98.1</td><td class="best">97.3</td>
-                </tr>
-                <tr class="ours band--opt">
-                  <th scope="row">COMPOSE-BP <span class="ours-flag">Ours</span></th>
-                  <td class="best">99.8</td><td>92.4</td><td>96.3</td><td>96.2</td>
-                  <td class="best">99.4</td><td class="best">94.3</td><td>93.6</td><td>95.7</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="table-note">
-            Datasets from Belagiannis et al., 2014. <strong>Shelf</strong> — 4 people, heavy occlusion, 5 cameras.
-            <strong>Campus</strong> — 3 people, outdoor, 3 cameras. A1/A2/A3 = Actor 1/2/3. &#9650; = best among optimization-based methods.
+      <section class="section cover-section" id="optimization" data-enhancement="static/js/optimization.js"
+        aria-labelledby="cover-title">
+        <div class="section-heading">
+          <h2 id="cover-title">Interactive Example: Matching Poses with a Hypergraph</h2>
+          <p>Each node is a 2D pose detection <math aria-label="U sub i superscript v">
+              <msubsup>
+                <mi>U</mi>
+                <mi>i</mi>
+                <mi>v</mi>
+              </msubsup>
+            </math>,
+            where <i>i</i> indexes the detection within view <i>v</i>. A candidate <em>hyperedge</em> <i>e</i> contains
+            at most one detection per view. An <em>exact cover</em> assigns every detection to exactly one selected
+            hyperedge. Each selected hyperedge contributes its compatibility score <i>s(e)</i> minus a fixed penalty
+            <i>γ</i>.
           </p>
-        </details>
-      </section>
-
-      <!-- ---------- QUALITATIVE RESULTS ---------- -->
-      <section class="section" id="qualitative">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-            06 — Qualitative results
-          </span>
-          <h2 class="section__title">Qualitative reconstructions</h2>
         </div>
 
-        <p class="callout callout--good">
-          A few calibrated camera views are enough to reconstruct the full 3D scene.
-        </p>
+        <div id="cover-explorer" hidden>
+          <article class="cover-objective" aria-labelledby="objective-title">
+            <div class="objective-heading">
+              <h3 id="objective-title">Who gets the detection in view 3?</h3>
+              <fieldset class="cover-switch cover-examples">
+                <legend class="visually-hidden">Example scene</legend>
+                <label><input type="radio" name="cover-example" value="one"><span>One person</span></label>
+                <label><input type="radio" name="cover-example" value="two" checked><span>Two people</span></label>
+              </fieldset>
+            </div>
+            <p id="cover-story"></p>
+            <div class="cover-visuals">
+              <div class="graph-stage">
+                <div class="camera-strip">
+                  <figure>
+                    <figcaption>View 1</figcaption><svg id="camera-a" viewBox="0 0 250 156" role="group"></svg>
+                  </figure>
+                  <figure>
+                    <figcaption>View 2</figcaption><svg id="camera-b" viewBox="0 0 250 156" role="group"></svg>
+                  </figure>
+                  <figure>
+                    <figcaption>View 3 <span>Drag ↔</span></figcaption><svg id="camera-c" viewBox="0 0 250 156"
+                      role="img" aria-describedby="cover-drag-help"></svg>
+                  </figure>
+                </div>
+                <svg id="cover-hypergraph" viewBox="0 0 450 196" role="group"
+                  aria-label="Optimal exact cover arranged by view. Trace a detection or inspect a candidate from the score table."></svg>
+                <p class="camera-key" id="cover-drag-help"><span><i></i>Observed detection</span><span><i
+                      class="dashed"></i>Predicted pose in view 3</span></p>
+              </div>
+              <div class="fit-panel">
+                <h4 id="fit-title">Hyperedge compatibility</h4>
+                <div class="fit-heading" aria-hidden="true">
+                  <span><i>v</i>=1</span><span><i>v</i>=2</span><span><i>v</i>=3</span><span>Score <i>s(e)</i></span>
+                </div>
+                <div id="cover-fits" role="group" aria-labelledby="fit-title"></div>
+                <label class="cover-control position-control" for="cover-position"><span>Move the detection in view
+                    3</span>
+                  <input type="range" id="cover-position" min="0" max="100" step="1" value="32">
+                </label>
+                <p id="graph-reading" aria-live="polite"></p>
+              </div>
+            </div>
+            <div class="cover-answer">
+              <div>
+                <p class="cover-kicker">Optimal exact cover ℰ<sup>⋆</sup></p>
+                <p id="cover-answer-title" role="status"></p>
+                <div id="cover-groups" class="group-tokens"></div>
+              </div>
+              <div class="cover-sum">
+                <p class="cover-kicker">Cover score · <i>γ</i> = 0.25 per hyperedge</p>
+                <p id="cover-arithmetic"></p>
+                <p id="cover-alternative"></p>
+              </div>
+            </div>
+          </article>
 
-        <!-- (1) Multi-view input: horizontal strip of the five camera views -->
-        <figure class="figure">
-          <p class="scene-input__label">Multi-view input</p>
-          <div class="scene-strip" role="group" aria-label="The five calibrated camera views used as input">
-            <img class="scene-strip__view" src="./static/images/qual/in-1.jpg" alt="Input camera view 1: a calibrated RGB view of the scene with multiple people." width="620" height="349" loading="lazy" />
-            <img class="scene-strip__view" src="./static/images/qual/in-2.jpg" alt="Input camera view 2 of the same scene." width="620" height="349" loading="lazy" />
-            <img class="scene-strip__view" src="./static/images/qual/in-3.jpg" alt="Input camera view 3 of the same scene." width="620" height="349" loading="lazy" />
-            <img class="scene-strip__view" src="./static/images/qual/in-4.jpg" alt="Input camera view 4 of the same scene." width="620" height="349" loading="lazy" />
-            <img class="scene-strip__view" src="./static/images/qual/in-5.jpg" alt="Input camera view 5 of the same scene." width="620" height="349" loading="lazy" />
+          <div class="solver-heading">
+            <h3>Overview of Proposed Solvers</h3>
+            <fieldset class="cover-switch solver-switch">
+              <legend class="visually-hidden">Explore a solver</legend>
+              <label><input type="radio" name="cover-solver" value="ilp" aria-controls="cover-ilp"
+                  checked><span>COMPOSE-ILP</span></label>
+              <label><input type="radio" name="cover-solver" value="bp"
+                  aria-controls="cover-bp"><span>COMPOSE-BP</span></label>
+            </fieldset>
+          </div>
+          <article class="solver-panel" id="cover-ilp" aria-labelledby="ilp-title">
+            <div class="solver-copy">
+              <h4 id="ilp-title">Integer linear programming</h4>
+              <p>Compare the exact covers and select the one with the highest score.</p>
+            </div>
+            <div class="branch-root">Assignment in view 3</div>
+            <div id="cover-branches" class="cover-branches"></div>
+            <p class="solver-readout" id="branch-reading"></p>
+            <p class="solver-note">COMPOSE-ILP uses branch-and-cut to maximize
+              <math aria-label="the sum over candidate hyperedges e of s of e minus gamma, times x sub e">
+                <mrow>
+                  <msub>
+                    <mo>∑</mo>
+                    <mrow>
+                      <mi>e</mi>
+                      <mo>∈</mo>
+                      <mi>ℰ</mi>
+                    </mrow>
+                  </msub>
+                  <mo>(</mo>
+                  <mi>s</mi>
+                  <mo>(</mo>
+                  <mi>e</mi>
+                  <mo>)</mo>
+                  <mo>−</mo>
+                  <mi>γ</mi>
+                  <mo>)</mo>
+                  <msub>
+                    <mi>x</mi>
+                    <mi>e</mi>
+                  </msub>
+                </mrow>
+              </math>
+              under the exact-cover constraints. Here ℰ is the candidate set, and the binary variable
+              <i>x<sub>e</sub></i> equals 1
+              exactly when hyperedge <i>e</i> is selected.
+            </p>
+          </article>
+          <article class="solver-panel" id="cover-bp" aria-labelledby="bp-title" hidden>
+            <div class="solver-copy">
+              <h4 id="bp-title">Loopy belief propagation</h4>
+              <p>As messages propagate, thicker hyperedges indicate higher marginal beliefs.</p>
+            </div>
+            <div class="bp-display">
+              <svg id="belief-graph" viewBox="0 0 450 206" role="img"
+                aria-label="Hyperedges weighted by their current beliefs"></svg>
+              <div class="belief-history">
+                <p class="cover-kicker">Marginal beliefs <i>b<sub>e</sub></i> for the detection in view 3</p>
+                <svg id="belief-plot" viewBox="0 0 510 156" role="img"></svg>
+                <div id="belief-key" class="belief-key"></div>
+              </div>
+            </div>
+            <label class="cover-control bp-control" for="cover-round"><span>BP iteration <output for="cover-round"
+                  id="round-value"></output></span>
+              <input type="range" min="0" max="12" value="0" id="cover-round">
+            </label>
+            <p class="solver-readout" id="bp-reading"></p>
+            <p class="solver-note">The marginal belief <i>b<sub>e</sub></i> estimates the probability that hyperedge
+              <i>e</i> is selected.
+              The BP relaxation permits uncovered detections. Greedy rounding visits hyperedges in decreasing order
+              of belief and skips any that overlap an earlier selection.
+            </p>
+          </article>
+          <p class="cover-model-note">The example fixes the matches between views 1 and 2.
+            The compatibility score <span class="cover-equation"><i>s(e)</i> = exp(−<i>λ</i>𝒞(<i>e</i>))</span>
+            decreases with the reprojection cost 𝒞(<i>e</i>). A singleton receives a fixed score
+            <i>s</i><sub>single</sub>.
+          </p>
+        </div>
+        <div id="cover-fallback" class="cover-fallback">
+          <figure>
+            <svg viewBox="0 0 450 196" role="img"
+              aria-label="Five candidate hyperedges. The optimal exact cover selects the green three-view hyperedge with compatibility score 0.86 and the orange two-view hyperedge with score 0.90.">
+              <g class="graph-axis"><text x="75" y="12">View 1</text><text x="225" y="12">View 2</text><text x="375"
+                  y="12">View 3</text></g>
+              <path class="hyperedge person-one"
+                d="M55.0,34.1L207.1,21.1A28,28 0 0,1 217.6,22.2L367.3,67.2A28,28 0 0,1 356.3,121.8L54.4,89.8A28,28 0 0,1 55.0,34.1Z">
+              </path>
+              <path class="hyperedge person-one"
+                d="M211.2,68.9L59.1,81.9A20,20 0 0,1 55.7,42.1L207.8,29.1A20,20 0 0,1 211.2,68.9Z"></path>
+              <path class="hyperedge person-two"
+                d="M372.2,118.8L253.4,180.8A28,28 0 0,1 237.3,183.8L89.4,166.8A28,28 0 0,1 87.9,111.4L354.6,66.4A28,28 0 0,1 372.2,118.8Z">
+              </path>
+              <path class="hyperedge person-two"
+                d="M94.9,119.1L242.8,136.1A20,20 0 0,1 238.2,175.9L90.3,158.9A20,20 0 0,1 94.9,119.1Z"></path>
+              <path class="hyperedge separate" d="M344.3,94a15,15 0 1,0 30,0a15,15 0 1,0 -30,0Z"></path>
+              <g class="graph-node" transform="translate(359.3 94)">
+                <circle r="12"></circle><text dy=".35em">U₁³</text>
+              </g>
+              <g class="graph-node" transform="translate(57.4 62)">
+                <circle r="12"></circle><text dy=".35em">U₁¹</text>
+              </g>
+              <g class="graph-node" transform="translate(209.5 49)">
+                <circle r="12"></circle><text dy=".35em">U₁²</text>
+              </g>
+              <g class="graph-node" transform="translate(92.6 139)">
+                <circle r="12"></circle><text dy=".35em">U₂¹</text>
+              </g>
+              <g class="graph-node" transform="translate(240.5 156)">
+                <circle r="12"></circle><text dy=".35em">U₂²</text>
+              </g>
+              <g class="edge-fit person-one" transform="translate(284.4 42.5)">
+                <rect x="-18" y="-8" width="36" height="16" rx="4"></rect><text dy=".35em">0.86</text>
+              </g>
+              <g class="edge-fit person-one" transform="translate(133.5 55.5)">
+                <rect x="-18" y="-8" width="36" height="16" rx="4"></rect><text dy=".35em">0.90</text>
+              </g>
+              <g class="edge-fit person-two" transform="translate(299.9 154)">
+                <rect x="-18" y="-8" width="36" height="16" rx="4"></rect><text dy=".35em">0.01</text>
+              </g>
+              <g class="edge-fit person-two" transform="translate(166.5 147.5)">
+                <rect x="-18" y="-8" width="36" height="16" rx="4"></rect><text dy=".35em">0.90</text>
+              </g>
+              <g class="edge-fit separate" transform="translate(359.3 139)">
+                <path d="M0 -30V-9"></path>
+                <rect x="-18" y="-8" width="36" height="16" rx="4"></rect><text dy=".35em">0.12</text>
+              </g>
+            </svg>
+            <figcaption>The numbers show compatibility scores <i>s(e)</i>. The hyperedges {U₁¹, U₁², U₁³} and {U₂¹, U₂²}
+              cover every detection exactly once. With <i>γ</i> = 0.25, their cover scores 0.86 + 0.90 − 2 × 0.25 =
+              1.26.</figcaption>
+          </figure>
+          <p>When U₁³ lies far from both predicted poses, the optimal cover can include the singleton {U₁³}.
+            COMPOSE-ILP finds the highest-scoring exact cover. COMPOSE-BP estimates marginal beliefs
+            <i>b<sub>e</sub></i>
+            by message passing, then greedily selects non-overlapping hyperedges in decreasing order of belief.
+          </p>
+        </div>
+      </section>
+
+      <section class="section method" id="method" aria-labelledby="method-title">
+        <div class="section-heading">
+          <h2 id="method-title">Method Overview</h2>
+        </div>
+        <figure class="method-paper" id="method-explorer">
+          <div class="method-scroll">
+            <img src="static/images/method-overview.svg" width="2172" height="730" loading="lazy" decoding="async"
+              alt="Five-stage pipeline from multi-view RGB images to triangulated 3D poses." data-figure
+              data-source="static/images/method-overview.svg" data-title="Method Overview"
+              data-alt="Figure 2. Multi-view images, 2D pose detection, hypergraph construction, correspondence estimation, and triangulation.">
           </div>
           <figcaption>
-            The input is <span class="t-accent">five calibrated camera views</span> with off-the-shelf 2D detections and no 3D labels.
-          </figcaption>
-        </figure>
-
-        <!-- (2) Whole-scene 3D reconstruction: two renders side by side -->
-        <figure class="figure scene-recon">
-          <p class="scene-input__label">Whole-scene 3D reconstruction</p>
-          <div class="recon-pair" role="group" aria-label="Whole-scene 3D reconstructions: MvPose on the left, COMPOSE on the right">
-            <div class="recon-panel recon-panel--mvpose">
-              <span class="recon-panel__label">MvPose</span>
-              <img src="./static/images/qual/recon-mvpose.jpg"
-                   alt="MvPose whole-scene 3D reconstruction: pairwise cross-view association misses one person where matching fails, leaving a gap (arrowed) in the reconstructed scene."
-                   width="850" height="720" loading="lazy" />
-              <svg class="recon-mark" viewBox="0 0 16 48" aria-hidden="true"><path d="M8 3 V40 M3 33 L8 42 L13 33" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </div>
-            <div class="recon-panel recon-panel--ours">
-              <span class="recon-panel__label">COMPOSE (ours)</span>
-              <img src="./static/images/qual/recon-ours.jpg"
-                   alt="COMPOSE whole-scene 3D reconstruction: the global hypergraph cover recovers complete 3D skeletons for every person in the scene, including the one (arrowed) that MvPose misses."
-                   width="850" height="720" loading="lazy" />
-              <svg class="recon-mark" viewBox="0 0 16 48" aria-hidden="true"><path d="M8 3 V40 M3 33 L8 42 L13 33" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </div>
-          </div>
-          <figcaption>
-            From those views, <span class="t-bad">MvPose</span> misses one person where its
-            pairwise matching breaks down (<span class="t-bad">red arrow, left</span>), while
-            <span class="t-good">COMPOSE</span> recovers the complete 3D scene
-            (<span class="t-good">green arrow, right</span>).
-          </figcaption>
-        </figure>
-
-        <!-- (3) Shelf: ground-truth annotation noise (paper Fig. 4) -->
-        <p class="scene-input__label scene-input__label--spaced">Annotation noise on Shelf</p>
-        <figure class="figure">
-          <img src="./static/images/qual_shelf.png"
-               alt="Qualitative results on Shelf: in several occluded frames the public 3D ground-truth annotation, drawn dashed red, drifts from the visible actor, while COMPOSE's prediction, in solid colors, stays consistent with the image; 3D reconstructions are shown at the right."
-               width="1700" height="545" loading="lazy" />
-          <figcaption>
-            <b>Visual evidence exposes annotation noise.</b> In several occluded Shelf frames the
-            public 3D ground-truth annotation (<span class="t-bad">dashed red</span>) drifts from
-            the visible actor, while <span class="t-good">COMPOSE's prediction</span>
-            (<span class="t-good">solid colored</span>) stays consistent with the image. PCP then
-            penalizes poses that are actually correct. (the
-            <a href="#benchmarks">Shelf &amp; Campus PCP table</a> is in Benchmarks).
+            <span class="method-pan-hint">Scroll across the five stages. </span>
+            Multi-view images are taken as input (I). We employ an off-the-shelf 2D pose
+            estimator to extract 2D keypoints (II). Next, we construct the weighted hypergraph (III). We then
+            solve the exact cover problem to optimally partition the graph and establish unique correspondences
+            (IV). Finally, we triangulate the 3D human poses from the obtained correspondences (V).
+            <ol class="visually-hidden">
+              <li>Multi-view RGB images. Calibrated cameras capture the same people from different angles.</li>
+              <li>2D pose detection. A frozen pose estimator finds the people and their joints in each image.</li>
+              <li>Hypergraph construction. Each candidate hyperedge groups detections across views. Geometric pruning
+                retains all singletons and multi-view hyperedges whose reprojection cost satisfies 𝒞(<i>e</i>) ≤
+                <i>τ</i>.
+              </li>
+              <li>Correspondence estimation. COMPOSE-ILP solves the weighted exact-cover problem. COMPOSE-BP uses loopy
+                belief propagation and greedy rounding.</li>
+              <li>Triangulation. Camera rays from the matched 2D joints determine the 3D skeleton for each person.</li>
+            </ol>
           </figcaption>
         </figure>
       </section>
 
-      <!-- ---------- SCALABILITY & EFFICIENCY ---------- -->
-      <section class="section" id="scalability">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>
-            07 — Scalability &amp; efficiency
-          </span>
-          <h2 class="section__title">Runtime and pruning efficiency</h2>
-        </div>
 
-        <p class="callout callout--good">
-          Belief Propagation tracks the exact ILP's accuracy closely while running in about
-          <span class="hl">5 ms</span>, regardless of how many cameras are used.
-        </p>
-
-        <div class="figure-pair">
-          <figure class="figure">
-            <img src="./static/images/runtime.png"
-                 alt="Runtime versus number of cameras: COMPOSE-BP stays at roughly 5 milliseconds as cameras increase, matching MvPose's pairwise speed, while exact ILP runtime rises steeply with more views."
-                 width="926" height="597" loading="lazy" />
-            <figcaption>
-              <b>COMPOSE-BP holds a near-constant ~5 ms runtime</b> as cameras are added, on par
-              with MvPose, whereas the exact ILP grows steeply with more views.
+      <div id="results">
+        <section class="section" id="qualitative" aria-labelledby="pose-title"
+          data-enhancement="static/js/pose-viewer.js">
+          <div class="section-heading">
+            <h2 id="pose-title">Qualitative Example: Reconstructed 3D Poses</h2>
+          </div>
+          <div id="pose-fallback" class="pose-fallback">
+            <p>Trace the 2D detections associated with each reconstructed 3D pose.</p>
+            <a href="static/models/reconstructed/panoptic-comparison.webp">CMU Panoptic</a>
+            <a href="static/models/reconstructed/egohumans-comparison.webp">EgoHumans</a>
+          </div>
+          <figure id="pose-viewer" hidden>
+            <div class="pose-heading">
+              <fieldset class="pose-datasets">
+                <legend class="visually-hidden">Example dataset</legend>
+                <label><input type="radio" name="pose-dataset" value="panoptic" checked><span>CMU
+                    Panoptic</span></label>
+                <label><input type="radio" name="pose-dataset" value="egohumans"><span>EgoHumans</span></label>
+              </fieldset>
+            </div>
+            <div class="pose-card">
+              <div class="pose-toolbar">
+                <fieldset class="pose-methods">
+                  <legend class="visually-hidden">Reconstruction method</legend>
+                  <label><input type="radio" name="pose-method" value="mvpose"><span>MvPose</span></label>
+                  <label><input type="radio" name="pose-method" value="compose" checked><span>COMPOSE-BP</span></label>
+                </fieldset>
+                <label class="pose-reference"><input id="pose-truth" type="checkbox" aria-controls="pose-canvas"
+                    checked> Ground truth <span class="pose-dashes" aria-hidden="true"></span></label>
+              </div>
+              <div class="pose-stage">
+                <div class="pose-orbit">
+                  <canvas id="pose-canvas" tabindex="0" role="group"
+                    aria-describedby="pose-help pose-keys pose-average-note"></canvas>
+                  <span id="pose-help">Drag to rotate<span class="pose-wheel-hint"> · Scroll to zoom</span><span
+                      class="pose-pinch-hint"> · Pinch to zoom</span></span>
+                  <span id="pose-keys" class="visually-hidden">Use the arrow keys to rotate, plus and minus to zoom, or
+                    Home to reset the view.</span>
+                  <button type="button" class="pose-reset" id="pose-reset" aria-label="Reset 3D view" hidden>Reset
+                    view</button>
+                </div>
+                <section id="pose-matches" aria-labelledby="pose-match-title">
+                  <h4 id="pose-match-title">Camera matches</h4>
+                  <p class="visually-hidden">Choose a person to trace their detections. Choose a camera to enlarge its
+                    image.</p>
+                  <div class="pose-match-controls">
+                    <fieldset id="pose-match-people">
+                      <legend class="visually-hidden">Person to trace across cameras</legend>
+                      <span aria-hidden="true">People</span>
+                    </fieldset>
+                    <span id="pose-match-count" role="status"></span>
+                  </div>
+                  <div id="pose-match-grid"></div>
+                  <button id="pose-match-retry" type="button" hidden>Try again</button>
+                </section>
+              </div>
+            </div>
+            <figcaption id="pose-caption">
+              <span id="pose-reading" role="status"></span>
             </figcaption>
           </figure>
-          <figure class="figure">
-            <img src="./static/images/pruning.png"
-                 alt="Geometric pruning retention versus number of cameras: fewer than 2 percent of candidate hyperedges are retained, and the retained fraction stays small as the number of views grows."
-                 width="1083" height="677" loading="lazy" />
-            <figcaption>
-              <b>Geometric pruning keeps under 2% of candidate hyperedges</b>, and the retained
-              set stays small as views grow, so the combinatorial search remains tractable.
-            </figcaption>
-          </figure>
-        </div>
-        <p class="prose">
-          COMPOSE assumes calibrated cameras and an off-the-shelf 2D detector, and the exact ILP
-          solver scales with the number of views (above) — Belief Propagation is the scalable
-          alternative.
-        </p>
-      </section>
+        </section>
 
-      <!-- ---------- CITATION ---------- -->
-      <section class="section" id="citation">
-        <div class="section__head">
-          <span class="eyebrow">
-            <svg class="eyebrow__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h11a3 3 0 0 1 3 3v13H8a2 2 0 0 1-2-2V4ZM6 4a2 2 0 0 0-2 2v11M9 8h7M9 12h7"/></svg>
-            08 — Citation
-          </span>
-          <h2 class="section__title">Cite this work</h2>
-        </div>
-        <div class="cite">
-          <div class="cite__bar">
-            <span class="label">BibTeX</span>
-            <button type="button" class="copy-btn" data-copy="bibtex" aria-label="Copy BibTeX to clipboard">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z"/></svg>
-              <span class="copy-label">Copy</span>
-            </button>
+        <section class="section" id="benchmarks" aria-labelledby="results-title">
+          <div class="section-heading">
+            <h2 id="results-title">Benchmark Results</h2>
           </div>
-<pre id="bibtex"><span class="tok-key">@article</span>{wang2026compose,
-  title   = <span class="tok-str">{COMPOSE: Hypergraph Cover Optimization for Multi-view 3D Human Pose Estimation}</span>,
-  author  = <span class="tok-str">{Tony Danjun Wang and Tolga Birdal and Nassir Navab and Lennart Bastian}</span>,
-  journal = <span class="tok-str">{arXiv preprint arXiv:2601.09698}</span>,
-  year    = <span class="tok-str">{2026}</span>
-}</pre>
+          <fieldset class="dataset-picker" hidden>
+            <legend class="visually-hidden">Benchmark dataset</legend>
+            <label><input type="radio" name="dataset" value="panoptic" aria-controls="bench-panoptic" checked><span>CMU
+                Panoptic</span></label>
+            <label><input type="radio" name="dataset" value="egohumans"
+                aria-controls="bench-egohumans"><span>EgoHumans</span></label>
+            <label><input type="radio" name="dataset" value="shelf"
+                aria-controls="bench-shelf"><span>Shelf</span></label>
+            <label><input type="radio" name="dataset" value="campus"
+                aria-controls="bench-campus"><span>Campus</span></label>
+          </fieldset>
+          <div id="benchmark-full">
+            <div class="benchmark-panel" id="bench-panoptic" data-dataset="panoptic" data-metric="AP25">
+              <div class="table-scroll" role="region" aria-labelledby="panoptic-caption" tabindex="0">
+                <table>
+                  <caption id="panoptic-caption">CMU Panoptic</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Method</th>
+                      <th scope="col">AP<sub>25</sub> ↑</th>
+                      <th scope="col">AP<sub>50</sub> ↑</th>
+                      <th scope="col">AP<sub>100</sub> ↑</th>
+                      <th scope="col">AP<sub>150</sub> ↑</th>
+                      <th scope="col">Recall<sub>500 mm</sub> ↑</th>
+                      <th scope="col">MPJPE ↓</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="7">Fully supervised</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/microsoft/voxelpose-pytorch" target="_blank"
+                          rel="noopener noreferrer">VoxelPose</a></th>
+                      <td>83.59</td>
+                      <td>98.33</td>
+                      <td>99.76</td>
+                      <td>99.91</td>
+                      <td>—</td>
+                      <td>17.68</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/jiahaoLjh/PlaneSweepPose" target="_blank"
+                          rel="noopener noreferrer">Plane Sweep Pose</a></th>
+                      <td>92.12</td>
+                      <td>98.96</td>
+                      <td><strong>99.81</strong></td>
+                      <td>99.84</td>
+                      <td>—</td>
+                      <td>16.75</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/sail-sg/mvp" target="_blank"
+                          rel="noopener noreferrer">MvP</a></th>
+                      <td>92.28</td>
+                      <td>96.60</td>
+                      <td>97.45</td>
+                      <td>97.69</td>
+                      <td>—</td>
+                      <td>15.76</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/AlvinYH/Faster-VoxelPose" target="_blank"
+                          rel="noopener noreferrer">Faster-VoxelPose</a></th>
+                      <td>85.22</td>
+                      <td>98.08</td>
+                      <td>99.32</td>
+                      <td>99.48</td>
+                      <td>—</td>
+                      <td>18.26</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/wusize/multiview_pose" target="_blank"
+                          rel="noopener noreferrer">Wu et al.</a></th>
+                      <td>93.93</td>
+                      <td>98.93</td>
+                      <td>99.78</td>
+                      <td>99.90</td>
+                      <td><strong>99.97</strong></td>
+                      <td>15.63</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/rccchoudhury/tempo" target="_blank"
+                          rel="noopener noreferrer">TEMPO</a></th>
+                      <td>89.01</td>
+                      <td><strong>99.08</strong></td>
+                      <td>99.76</td>
+                      <td><strong>99.93</strong></td>
+                      <td>—</td>
+                      <td>14.68</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/XunshanMan/MVGFormer" target="_blank"
+                          rel="noopener noreferrer">MVGFormer</a></th>
+                      <td>92.32</td>
+                      <td>97.93</td>
+                      <td>99.32</td>
+                      <td>99.55</td>
+                      <td>99.86</td>
+                      <td>15.99</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/microsoft/voxelpose-pytorch" target="_blank"
+                          rel="noopener noreferrer">VoxelPose</a> + <a
+                          href="https://doi.org/10.1007/978-3-031-73383-3_19" target="_blank"
+                          rel="noopener noreferrer">3DSA</a></th>
+                      <td><strong>94.20</strong></td>
+                      <td>98.49</td>
+                      <td>99.21</td>
+                      <td>99.31</td>
+                      <td>—</td>
+                      <td><strong>13.98</strong></td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://aviralchharia.github.io/MV-SSM/" target="_blank"
+                          rel="noopener noreferrer">MV-SSM</a></th>
+                      <td>93.50</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>15.70</td>
+                    </tr>
+                  </tbody>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="7">Self-supervised</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/CAMMA-public/SelfPose3d" target="_blank"
+                          rel="noopener noreferrer">SelfPose3d</a></th>
+                      <td>55.13</td>
+                      <td><strong>96.44</strong></td>
+                      <td><strong>98.46</strong></td>
+                      <td><strong>98.98</strong></td>
+                      <td><strong>99.60</strong></td>
+                      <td>24.47</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://doi.org/10.1145/3746027.3755531" target="_blank"
+                          rel="noopener noreferrer">DSP</a></th>
+                      <td><strong>57.60</strong></td>
+                      <td>86.10</td>
+                      <td>94.00</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td><strong>23.10</strong></td>
+                    </tr>
+                  </tbody>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="7">Optimization-based</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/ErikGartner/actor" target="_blank"
+                          rel="noopener noreferrer">ACTOR</a></th>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>168.40</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zju3dv/mvpose" target="_blank"
+                          rel="noopener noreferrer">MvPose</a></th>
+                      <td>37.63</td>
+                      <td>95.70</td>
+                      <td>97.84</td>
+                      <td>98.28</td>
+                      <td>99.60</td>
+                      <td>26.46</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zhangyux15/4d_association" target="_blank"
+                          rel="noopener noreferrer" aria-label="4D Association Graph (4DA)">4DA</a> (<a
+                          href="https://github.com/CR320/CoupledEmbedding" target="_blank" rel="noopener noreferrer"
+                          aria-label="Coupled Embeddings (CE)">CE</a>), frame-wise</th>
+                      <td>42.40</td>
+                      <td>88.90</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>92.17</td>
+                      <td>26.65</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zhangyux15/4d_association" target="_blank"
+                          rel="noopener noreferrer" aria-label="4D Association Graph (4DA)">4DA</a> (<a
+                          href="https://github.com/CR320/CoupledEmbedding" target="_blank" rel="noopener noreferrer"
+                          aria-label="Coupled Embeddings (CE)">CE</a>), temporal</th>
+                      <td>47.15</td>
+                      <td>90.87</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>91.76</td>
+                      <td>24.28</td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/ilp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-ILP</a></th>
+                      <td>66.70</td>
+                      <td>98.23</td>
+                      <td><strong>99.43</strong></td>
+                      <td><strong>99.62</strong></td>
+                      <td><strong>99.81</strong></td>
+                      <td><strong>22.78</strong></td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/bp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-BP</a></th>
+                      <td><strong>68.88</strong></td>
+                      <td><strong>98.37</strong></td>
+                      <td>99.42</td>
+                      <td>99.61</td>
+                      <td><strong>99.81</strong></td>
+                      <td><strong>22.78</strong></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="table-note">MvPose and COMPOSE use the same 2D detections. Bold marks the best value in each
+                group. DSP uses nine frames. <a href="https://github.com/zhangyux15/4d_association" target="_blank"
+                  rel="noopener noreferrer" aria-label="4D Association Graph (4DA)">4DA</a> uses <a
+                  href="https://github.com/CR320/CoupledEmbedding" target="_blank" rel="noopener noreferrer">Coupled
+                  Embeddings (CE)</a> detections.</p>
+              <p class="result-reading">COMPOSE-BP reaches 68.88 AP<sub>25</sub> on CMU Panoptic, up from 37.63 for
+                MvPose using the same 2D detections.</p>
+              <details class="benchmark-detail" open>
+                <summary>Compare camera setups</summary>
+                <div class="table-scroll" role="region" aria-labelledby="camera-setups-caption" tabindex="0">
+                  <table class="setup-table">
+                    <caption id="camera-setups-caption">CMU Panoptic: camera setups, mAP (%), MPJPE (mm)</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col" rowspan="2">Method</th>
+                        <th scope="colgroup" colspan="2">CMU1 (7)</th>
+                        <th scope="colgroup" colspan="2">CMU2 (7)</th>
+                        <th scope="colgroup" colspan="2">CMU3 (4)</th>
+                        <th scope="colgroup" colspan="2">CMU4 (4)</th>
+                      </tr>
+                      <tr>
+                        <th scope="col">mAP ↑</th>
+                        <th scope="col">MPJPE ↓</th>
+                        <th scope="col">mAP ↑</th>
+                        <th scope="col">MPJPE ↓</th>
+                        <th scope="col">mAP ↑</th>
+                        <th scope="col">MPJPE ↓</th>
+                        <th scope="col">mAP ↑</th>
+                        <th scope="col">MPJPE ↓</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr class="group-row">
+                        <th scope="rowgroup" colspan="9">Fully supervised</th>
+                      </tr>
+                      <tr>
+                        <th scope="row"><a href="https://github.com/XunshanMan/MVGFormer" target="_blank"
+                            rel="noopener noreferrer">MVGFormer</a></th>
+                        <td><strong>96.06</strong></td>
+                        <td><strong>19.58</strong></td>
+                        <td><strong>90.04</strong></td>
+                        <td><strong>27.39</strong></td>
+                        <td><strong>78.78</strong></td>
+                        <td>45.43</td>
+                        <td><strong>90.38</strong></td>
+                        <td><strong>27.13</strong></td>
+                      </tr>
+                      <tr>
+                        <th scope="row"><a href="https://github.com/AlvinYH/Faster-VoxelPose" target="_blank"
+                            rel="noopener noreferrer">Faster-VoxelPose</a></th>
+                        <td>84.93</td>
+                        <td>28.98</td>
+                        <td>77.31</td>
+                        <td>29.31</td>
+                        <td>73.45</td>
+                        <td><strong>34.96</strong></td>
+                        <td>83.67</td>
+                        <td>33.16</td>
+                      </tr>
+                    </tbody>
+                    <tbody>
+                      <tr class="group-row">
+                        <th scope="rowgroup" colspan="9">Self-supervised</th>
+                      </tr>
+                      <tr>
+                        <th scope="row"><a href="https://github.com/CAMMA-public/SelfPose3d" target="_blank"
+                            rel="noopener noreferrer">SelfPose3d</a></th>
+                        <td><strong>74.50</strong></td>
+                        <td><strong>42.08</strong></td>
+                        <td><strong>59.06</strong></td>
+                        <td><strong>67.90</strong></td>
+                        <td><strong>61.43</strong></td>
+                        <td><strong>49.61</strong></td>
+                        <td><strong>62.85</strong></td>
+                        <td><strong>72.91</strong></td>
+                      </tr>
+                    </tbody>
+                    <tbody>
+                      <tr class="group-row">
+                        <th scope="rowgroup" colspan="9">Optimization-based</th>
+                      </tr>
+                      <tr>
+                        <th scope="row"><a href="https://github.com/zju3dv/mvpose" target="_blank"
+                            rel="noopener noreferrer">MvPose</a></th>
+                        <td>84.62</td>
+                        <td>29.44</td>
+                        <td>80.07</td>
+                        <td>39.01</td>
+                        <td>59.74</td>
+                        <td>68.32</td>
+                        <td>74.85</td>
+                        <td>41.68</td>
+                      </tr>
+                      <tr class="ours">
+                        <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/ilp.py"
+                            target="_blank" rel="noopener noreferrer">COMPOSE-ILP</a></th>
+                        <td><strong>88.49</strong></td>
+                        <td>26.45</td>
+                        <td><strong>84.45</strong></td>
+                        <td>32.65</td>
+                        <td>73.83</td>
+                        <td>46.90</td>
+                        <td><strong>80.17</strong></td>
+                        <td><strong>34.86</strong></td>
+                      </tr>
+                      <tr class="ours">
+                        <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/bp.py"
+                            target="_blank" rel="noopener noreferrer">COMPOSE-BP</a></th>
+                        <td>88.10</td>
+                        <td><strong>26.44</strong></td>
+                        <td>84.34</td>
+                        <td><strong>32.59</strong></td>
+                        <td><strong>74.43</strong></td>
+                        <td><strong>46.85</strong></td>
+                        <td>79.60</td>
+                        <td><strong>34.86</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="table-note">Supervised models use CMU0-trained weights. Parentheses give the number of
+                  views in each setup.</p>
+              </details>
+            </div>
+
+            <div class="benchmark-panel" id="bench-egohumans" data-dataset="egohumans" data-metric="AP25">
+              <div class="table-scroll" role="region" aria-labelledby="egohumans-caption" tabindex="0">
+                <table>
+                  <caption id="egohumans-caption">EgoHumans</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Method</th>
+                      <th scope="col">AP<sub>25</sub> ↑</th>
+                      <th scope="col">AP<sub>50</sub> ↑</th>
+                      <th scope="col">AP<sub>100</sub> ↑</th>
+                      <th scope="col">AP<sub>150</sub> ↑</th>
+                      <th scope="col">Recall<sub>500 mm</sub> ↑</th>
+                      <th scope="col">MPJPE ↓</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="7">Optimization-based</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zju3dv/mvpose" target="_blank"
+                          rel="noopener noreferrer">MvPose</a></th>
+                      <td>14.91</td>
+                      <td>62.06</td>
+                      <td>71.71</td>
+                      <td>74.05</td>
+                      <td>95.86</td>
+                      <td>37.22</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zhangyux15/4d_association" target="_blank"
+                          rel="noopener noreferrer" aria-label="4D Association Graph (4DA)">4DA</a> (<a
+                          href="https://github.com/CR320/CoupledEmbedding" target="_blank" rel="noopener noreferrer"
+                          aria-label="Coupled Embeddings (CE)">CE</a>), frame-wise</th>
+                      <td>15.37</td>
+                      <td>58.72</td>
+                      <td>64.26</td>
+                      <td>66.13</td>
+                      <td>79.68</td>
+                      <td>36.17</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zhangyux15/4d_association" target="_blank"
+                          rel="noopener noreferrer" aria-label="4D Association Graph (4DA)">4DA</a> (<a
+                          href="https://github.com/CR320/CoupledEmbedding" target="_blank" rel="noopener noreferrer"
+                          aria-label="Coupled Embeddings (CE)">CE</a>), temporal</th>
+                      <td><strong>19.47</strong></td>
+                      <td>66.18</td>
+                      <td>71.04</td>
+                      <td>72.23</td>
+                      <td>82.87</td>
+                      <td><strong>31.09</strong></td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/ilp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-ILP</a></th>
+                      <td>17.23</td>
+                      <td><strong>69.50</strong></td>
+                      <td><strong>79.86</strong></td>
+                      <td><strong>81.09</strong></td>
+                      <td><strong>99.49</strong></td>
+                      <td>32.68</td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/bp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-BP</a></th>
+                      <td>14.31</td>
+                      <td>68.55</td>
+                      <td>77.76</td>
+                      <td>78.90</td>
+                      <td>99.30</td>
+                      <td>32.36</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="table-note">MvPose shares the COMPOSE detections. <a
+                  href="https://github.com/zhangyux15/4d_association" target="_blank" rel="noopener noreferrer"
+                  aria-label="4D Association Graph (4DA)">4DA</a> uses <a
+                  href="https://github.com/CR320/CoupledEmbedding" target="_blank" rel="noopener noreferrer">Coupled
+                  Embeddings (CE)</a>.</p>
+              <p class="result-reading">Eight fixed cameras capture tagging, fencing, and Lego assembly. COMPOSE-ILP
+                recovers 99.49% of annotated poses at 500 mm.</p>
+              <details class="benchmark-detail" open>
+                <summary>Compare CMU Panoptic-trained models</summary>
+                <div class="table-scroll" role="region" aria-labelledby="ego-transfer-caption" tabindex="0">
+                  <table>
+                    <caption id="ego-transfer-caption">EgoHumans: cross-dataset generalization, mAP and recall (%),
+                      MPJPE (mm)</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Method</th>
+                        <th scope="col">mAP ↑</th>
+                        <th scope="col">Recall<sub>500 mm</sub> ↑</th>
+                        <th scope="col">MPJPE ↓</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr class="group-row">
+                        <th scope="rowgroup" colspan="4">Fully supervised</th>
+                      </tr>
+                      <tr>
+                        <th scope="row"><a href="https://github.com/XunshanMan/MVGFormer" target="_blank"
+                            rel="noopener noreferrer">MVGFormer</a></th>
+                        <td>49.19</td>
+                        <td>88.26</td>
+                        <td>76.97</td>
+                      </tr>
+                      <tr>
+                        <th scope="row"><a href="https://github.com/AlvinYH/Faster-VoxelPose" target="_blank"
+                            rel="noopener noreferrer">Faster-VoxelPose</a></th>
+                        <td>46.39</td>
+                        <td>88.26</td>
+                        <td>75.39</td>
+                      </tr>
+                    </tbody>
+                    <tbody>
+                      <tr class="group-row">
+                        <th scope="rowgroup" colspan="4">Optimization-based</th>
+                      </tr>
+                      <tr class="ours">
+                        <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/ilp.py"
+                            target="_blank" rel="noopener noreferrer">COMPOSE-ILP</a></th>
+                        <td><strong>68.35</strong></td>
+                        <td><strong>99.47</strong></td>
+                        <td><strong>30.88</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="table-note">Supervised models use weights trained on CMU Panoptic. This comparison evaluates
+                  only the
+                  joints shared by all three methods. MPJPE is in millimetres.</p>
+              </details>
+            </div>
+
+            <div class="benchmark-panel" id="bench-shelf" data-dataset="shelf" data-metric="PCP">
+              <div class="table-scroll" role="region" aria-labelledby="shelf-caption" tabindex="0">
+                <table>
+                  <caption id="shelf-caption">Shelf: PCP (%)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Method</th>
+                      <th scope="col">Actor 1 ↑</th>
+                      <th scope="col">Actor 2 ↑</th>
+                      <th scope="col">Actor 3 ↑</th>
+                      <th scope="col">Average ↑</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="5">Fully supervised</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/microsoft/voxelpose-pytorch" target="_blank"
+                          rel="noopener noreferrer">VoxelPose</a></th>
+                      <td>99.3</td>
+                      <td>94.1</td>
+                      <td>97.6</td>
+                      <td>97.0</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/wusize/multiview_pose" target="_blank"
+                          rel="noopener noreferrer">Wu et al.</a></th>
+                      <td>99.3</td>
+                      <td><strong>96.5</strong></td>
+                      <td>97.3</td>
+                      <td>97.7</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/sail-sg/mvp" target="_blank"
+                          rel="noopener noreferrer">MvP</a></th>
+                      <td>99.3</td>
+                      <td>95.1</td>
+                      <td>97.8</td>
+                      <td>97.4</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/AlvinYH/Faster-VoxelPose" target="_blank"
+                          rel="noopener noreferrer">Faster-VoxelPose</a></th>
+                      <td><strong>99.4</strong></td>
+                      <td>96.0</td>
+                      <td>97.5</td>
+                      <td>97.6</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/rccchoudhury/tempo" target="_blank"
+                          rel="noopener noreferrer">TEMPO</a></th>
+                      <td>99.0</td>
+                      <td>96.3</td>
+                      <td><strong>98.2</strong></td>
+                      <td><strong>98.0</strong></td>
+                    </tr>
+                  </tbody>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="5">Self-supervised</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/CAMMA-public/SelfPose3d" target="_blank"
+                          rel="noopener noreferrer">SelfPose3d</a></th>
+                      <td><strong>97.2</strong></td>
+                      <td><strong>90.3</strong></td>
+                      <td><strong>97.9</strong></td>
+                      <td><strong>95.1</strong></td>
+                    </tr>
+                  </tbody>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="5">Optimization-based</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a
+                          href="https://openaccess.thecvf.com/content_cvpr_2014/papers/Belagiannis_3D_Pictorial_Structures_2014_CVPR_paper.pdf"
+                          target="_blank" rel="noopener noreferrer">3DPS</a></th>
+                      <td>75.3</td>
+                      <td>69.7</td>
+                      <td>87.6</td>
+                      <td>77.5</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zju3dv/mvpose" target="_blank"
+                          rel="noopener noreferrer">MvPose</a></th>
+                      <td>98.8</td>
+                      <td><strong>94.1</strong></td>
+                      <td><strong>97.8</strong></td>
+                      <td><strong>96.9</strong></td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/ilp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-ILP</a></th>
+                      <td><strong>99.8</strong></td>
+                      <td>92.4</td>
+                      <td>96.3</td>
+                      <td>96.2</td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/bp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-BP</a></th>
+                      <td><strong>99.8</strong></td>
+                      <td>92.4</td>
+                      <td>96.3</td>
+                      <td>96.2</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="table-note">PCP is the percentage of correct parts. Bold marks the best value
+                in each group.</p>
+            </div>
+
+            <div class="benchmark-panel" id="bench-campus" data-dataset="campus" data-metric="PCP">
+              <div class="table-scroll" role="region" aria-labelledby="campus-caption" tabindex="0">
+                <table>
+                  <caption id="campus-caption">Campus: PCP (%)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Method</th>
+                      <th scope="col">Actor 1 ↑</th>
+                      <th scope="col">Actor 2 ↑</th>
+                      <th scope="col">Actor 3 ↑</th>
+                      <th scope="col">Average ↑</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="5">Fully supervised</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/microsoft/voxelpose-pytorch" target="_blank"
+                          rel="noopener noreferrer">VoxelPose</a></th>
+                      <td>97.6</td>
+                      <td>93.8</td>
+                      <td><strong>98.8</strong></td>
+                      <td>96.7</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/wusize/multiview_pose" target="_blank"
+                          rel="noopener noreferrer">Wu et al.</a></th>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/sail-sg/mvp" target="_blank"
+                          rel="noopener noreferrer">MvP</a></th>
+                      <td><strong>98.2</strong></td>
+                      <td>94.1</td>
+                      <td>97.4</td>
+                      <td>96.6</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/AlvinYH/Faster-VoxelPose" target="_blank"
+                          rel="noopener noreferrer">Faster-VoxelPose</a></th>
+                      <td>96.5</td>
+                      <td>94.1</td>
+                      <td>97.9</td>
+                      <td>96.2</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/rccchoudhury/tempo" target="_blank"
+                          rel="noopener noreferrer">TEMPO</a></th>
+                      <td>97.7</td>
+                      <td><strong>95.5</strong></td>
+                      <td>97.9</td>
+                      <td><strong>97.3</strong></td>
+                    </tr>
+                  </tbody>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="5">Self-supervised</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/CAMMA-public/SelfPose3d" target="_blank"
+                          rel="noopener noreferrer">SelfPose3d</a></th>
+                      <td><strong>92.5</strong></td>
+                      <td><strong>82.2</strong></td>
+                      <td><strong>89.2</strong></td>
+                      <td><strong>87.9</strong></td>
+                    </tr>
+                  </tbody>
+                  <tbody>
+                    <tr class="group-row">
+                      <th scope="rowgroup" colspan="5">Optimization-based</th>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a
+                          href="https://openaccess.thecvf.com/content_cvpr_2014/papers/Belagiannis_3D_Pictorial_Structures_2014_CVPR_paper.pdf"
+                          target="_blank" rel="noopener noreferrer">3DPS</a></th>
+                      <td>93.5</td>
+                      <td>75.7</td>
+                      <td>84.4</td>
+                      <td>84.5</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><a href="https://github.com/zju3dv/mvpose" target="_blank"
+                          rel="noopener noreferrer">MvPose</a></th>
+                      <td>97.6</td>
+                      <td>93.3</td>
+                      <td>98.0</td>
+                      <td>96.3</td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/ilp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-ILP</a></th>
+                      <td><strong>99.4</strong></td>
+                      <td><strong>94.3</strong></td>
+                      <td><strong>98.1</strong></td>
+                      <td><strong>97.3</strong></td>
+                    </tr>
+                    <tr class="ours">
+                      <th scope="row"><a href="https://github.com/wngTn/COMPOSE/blob/main/compose/solvers/bp.py"
+                          target="_blank" rel="noopener noreferrer">COMPOSE-BP</a></th>
+                      <td><strong>99.4</strong></td>
+                      <td><strong>94.3</strong></td>
+                      <td>93.6</td>
+                      <td>95.7</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="table-note">PCP is the percentage of correct parts. Bold marks the best value
+                in each group.</p>
+            </div>
+          </div>
+        </section>
+        <section class="section" aria-labelledby="scalability-title">
+          <div class="section-heading">
+            <h2 id="scalability-title">Scalability</h2>
+          </div>
+          <div class="chart-stack" data-enhancement="static/js/charts.js">
+            <figure class="chart-figure" data-chart="runtime">
+              <div class="chart-card">
+                <div class="chart-head">
+                  <div>
+                    <p class="chart-title">Runtime</p>
+                    <p class="chart-sub">Mean runtime in milliseconds on a GH200 GPU</p>
+                  </div>
+                  <div class="segmented" role="group" aria-label="Pruning threshold τ in square pixels" hidden>
+                    <span class="segmented-label" aria-hidden="true">Threshold τ (px²)</span><button type="button"
+                      data-value="16" aria-pressed="false">16²</button><button type="button" data-value="32"
+                      aria-pressed="true">32²</button><button type="button" data-value="64"
+                      aria-pressed="false">64²</button><button type="button" data-value="128"
+                      aria-pressed="false">128²</button>
+                  </div>
+                </div>
+                <div class="chart-plot">
+                  <picture>
+                    <source type="image/webp" srcset="static/images/runtime.webp">
+                    <img data-figure data-alt="Runtime against the number of views"
+                      data-source="static/images/runtime.png?v=2" data-title="Runtime"
+                      src="static/images/runtime.png?v=2" width="926" height="597" loading="lazy"
+                      decoding="async"
+                      alt="Runtime against number of cameras: COMPOSE-BP stays near 5 ms while COMPOSE-ILP takes longer with more views.">
+                  </picture>
+                </div>
+                <div class="chart-legend" aria-label="Show or hide series" hidden></div>
+              </div>
+              <figcaption>COMPOSE-BP takes 5–6.3&nbsp;ms across 2–7 views.</figcaption>
+            </figure>
+            <figure class="chart-figure" data-chart="pruning">
+              <div class="chart-card">
+                <div class="chart-head">
+                  <div>
+                    <p class="chart-title">Pruning</p>
+                    <p class="chart-sub">Hyperedges kept after geometric pruning</p>
+                  </div>
+                  <div class="segmented" role="group" aria-label="Measure" hidden>
+                    <button type="button" data-value="share" aria-pressed="true">Share</button><button type="button"
+                      data-value="count" aria-pressed="false">Count</button>
+                  </div>
+                </div>
+                <div class="chart-plot">
+                  <picture>
+                    <source type="image/webp" srcset="static/images/pruning.webp">
+                    <img data-figure data-alt="Retained hyperedges against the number of views"
+                      data-source="static/images/pruning.png?v=2" data-title="Pruning"
+                      src="static/images/pruning.png?v=2" width="1083" height="677" loading="lazy"
+                      decoding="async"
+                      alt="Share of candidate hyperedges retained by geometric pruning against number of cameras, below 2 percent.">
+                  </picture>
+                </div>
+                <div class="chart-legend" aria-label="Show or hide thresholds" hidden></div>
+              </div>
+              <figcaption>Pruning retains &lt;2% of candidate hyperedges.</figcaption>
+            </figure>
+          </div>
+        </section>
+      </div>
+
+      <section class="section citation" id="citation" aria-labelledby="citation-title">
+        <div class="citation-heading">
+          <div>
+            <h2 id="citation-title">Citation</h2>
+          </div><button type="button" class="copy-button" id="copy-citation" hidden>Copy BibTeX</button>
         </div>
+        <pre tabindex="0" aria-label="BibTeX citation"><code id="bibtex">@inproceedings{wang2026compose,
+  title     = {{COMPOSE}: Hypergraph Cover Optimization for Multi-view {3D} Human Pose Estimation},
+  author    = {Tony Danjun Wang and Tolga Birdal and Nassir Navab and Lennart Bastian},
+  booktitle = {The Fortieth Annual Conference on Neural Information Processing Systems},
+  year      = {2026},
+  url       = {https://openreview.net/forum?id=e20UHiy3l3}
+}</code></pre>
+        <p id="copy-status" class="copy-status" role="status" aria-live="polite"></p>
       </section>
-
-      <!-- ---------- FOOTER ---------- -->
-      <footer class="footer">
-        <p class="footer__contact">
-          <b>Contact</b> &middot; Tony Danjun Wang &middot;
-          <a href="mailto:tony.wang@tum.de">tony.wang@tum.de</a>
-        </p>
-        <p>
-          <a href="https://arxiv.org/abs/2601.09698">arXiv</a> &middot;
-          <a href="https://arxiv.org/pdf/2601.09698">PDF</a> &middot;
-          <a href="https://github.com/wngTn/COMPOSE">Code</a>
-        </p>
-        <p>Supported by the Munich Center for Machine Learning (MCML).</p>
-      </footer>
-
     </main>
+    <footer><a class="wordmark" href="#main">COM<span>POSE</span></a>
+      <p class="footer-contact">For further questions, please contact <a href="mailto:tony.wang@tum.de" target="_blank"
+          rel="noopener noreferrer">tony.wang@tum.de</a>.</p>
+    </footer>
   </div>
-
-  <!-- Lightbox overlay for enlarging figures -->
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged figure" hidden>
-    <button class="lightbox__close" type="button" aria-label="Close">&times;</button>
-    <img class="lightbox__img" alt="" />
-  </div>
-
-  <script src="./static/js/app.js" defer></script>
+  <dialog id="pose-camera-dialog" aria-labelledby="pose-inspect-title" aria-describedby="pose-inspect-status">
+    <div class="dialog-toolbar">
+      <h2 id="pose-inspect-title"></h2>
+      <form method="dialog"><button autofocus>Close</button></form>
+    </div>
+    <div id="pose-inspect-photo" class="match-photo"></div>
+    <div class="pose-inspect-footer">
+      <span id="pose-inspect-status" role="status"></span>
+      <div>
+        <button id="pose-camera-prev" type="button" aria-label="Previous camera">←</button>
+        <button id="pose-camera-next" type="button" aria-label="Next camera">→</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="figure-dialog" aria-labelledby="figure-dialog-title">
+    <div class="dialog-toolbar">
+      <h2 id="figure-dialog-title">Figure</h2><button type="button" id="close-figure"
+        aria-label="Close enlarged figure">Close <span aria-hidden="true">×</span></button>
+    </div>
+    <div class="dialog-image-area"><img id="enlarged-figure" alt="" role="button" tabindex="0"
+        aria-label="Zoom into figure" aria-pressed="false"></div>
+  </dialog>
 </body>
+
 </html>

@@ -20,7 +20,7 @@ dependencies = [
     "trimesh>=4.6.8",
     "pyyaml>=6.0.3",
     "transformers>=4.57.0",
-    "gdown>=5.2.0",
+    "gdown>=6.0.0",
     "torchreid",
     # RTX 50-series / Blackwell requires a CUDA 12.8-capable PyTorch build.
     "torch>=2.7.0",

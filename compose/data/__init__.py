@@ -4,7 +4,7 @@ from pathlib import Path
 
 from compose.data.base import BaseDataset
 from compose.data.campus import CampusDataset
-from compose.data.mm_or import MMORDataset
+from compose.data.ego_humans import EgoHumansDataset
 from compose.data.panoptic import PanopticDataset
 from compose.data.shelf import ShelfDataset
 
@@ -15,14 +15,14 @@ __all__ = [
     "PanopticDataset",
     "ShelfDataset",
     "CampusDataset",
-    "MMORDataset",
+    "EgoHumansDataset",
 ]
 
 _DATASET_REGISTRY: dict[str, type[BaseDataset]] = {
     "panoptic": PanopticDataset,
     "campus": CampusDataset,
+    "ego_humans": EgoHumansDataset,
     "shelf": ShelfDataset,
-    "mm_or": MMORDataset,
 }
 
 
@@ -63,14 +63,23 @@ def load_dataset(config):
     )
 
 
+def get_frame_cameras(frame_data: dict, default: list) -> list:
+    """Return recording-specific view names from a sample or a batch of one."""
+    names = frame_data.get("camera_names")
+    if names is None:
+        return default
+    # DataLoader collates a list of strings into one tuple per view.
+    return [name if isinstance(name, str) else name[0] for name in names]
+
+
 def get_image_path(dataset_name: str, dataset_path: Path, seq_name: str, cam, frame: int) -> Path:
     """Return the image path for a given dataset, sequence, camera, and frame.
 
     Args:
-        dataset_name: One of "panoptic", "shelf", "campus", "mm_or".
+        dataset_name: One of "panoptic", "shelf", "campus", "ego_humans".
         dataset_path: Root path to the dataset.
         seq_name: Sequence name.
-        cam: Camera identifier (tuple for panoptic, int for others).
+        cam: Camera identifier (a tuple, integer, or recording-specific name).
         frame: Frame number.
 
     Returns:
@@ -86,7 +95,7 @@ def get_image_path(dataset_name: str, dataset_path: Path, seq_name: str, cam, fr
         return dataset_path / f"Camera{cam}" / f"campus4-c{cam}-{frame:05d}.png"
     elif dataset_name == "shelf":
         return dataset_path / f"Camera{cam}" / f"img_{frame:06d}.png"
-    elif dataset_name == "mm_or":
-        return dataset_path / seq_name / "colorimage" / f"camera{cam:02d}_colorimage-{frame:06d}.jpg"
+    elif dataset_name == "ego_humans":
+        return dataset_path / seq_name / "exo" / cam / "images" / f"{frame:05d}.jpg"
     else:
         raise ValueError(f"Unknown dataset: '{dataset_name}'")

@@ -1,13 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Download the Panoptic test sequences. Pass --snu-endpoint to use the SNU mirror.
 
-# This script downloads specific sequences automatically.
-# ./getData.sh [--snu-endpoint]
-
-# ---------------------------------------------------------
-# Define the list of sequences to download
-# ---------------------------------------------------------
-# Default: the 4 test sequences covered by the bundled detections
-# (data/detections/panoptic_test.pkl). Uncomment the train sequences for the full set.
 sequences=(
     "160906_pizza1" # Test
     "160422_haggling1" # Test
@@ -25,104 +18,55 @@ sequences=(
     # "160906_band3"      # Train
 )
 
-# ---------------------------------------------------------
-# Define the list of cameras to download
-# ---------------------------------------------------------
-
-# The pipeline's default CMU0 preset uses these 5 HD cameras (panel 0, nodes below),
-# read as hdImgs/00_03 … 00_23. Change this list to download other cameras.
-nodes=(3 6 12 13 23) # Default 5 cameras (CMU0)
+# CMU0 camera nodes on panel 0.
+nodes=(3 6 12 13 23)
 # nodes=(1 2 3 4 6 7 10 12 13 16 18 19 22 23 30) # all 15 HD cameras
 
 endpoint="http://domedb.perception.cs.cmu.edu"
-
-# Handle optional endpoint argument
-while [[ -n "$1" ]]; do
-  case "$1" in
-    --snu-endpoint)
-      endpoint="http://vcl.snu.ac.kr/panoptic"
-      ;;
-    -*)
-      # Ignore other flags
-      ;;
-    *)
-  esac
-  shift
+for arg in "$@"; do
+    if [[ "$arg" == "--snu-endpoint" ]]; then
+        endpoint="http://vcl.snu.ac.kr/panoptic"
+    fi
 done
 
-# Select wget or curl
-if command -v wget >/dev/null 2>&1; then 
-    WGET="wget -c"
-    mO="-O"
+if command -v wget >/dev/null 2>&1; then
+    downloader=(wget -c -O)
 elif command -v curl >/dev/null 2>&1; then
-    WGET="curl -C -" 
-    mO="-o"
+    downloader=(curl --fail -C - -o)
 else
-    echo "This script requires wget or curl to download files."
-    echo "Aborting."
-    exit 1;
+    echo "Install wget or curl to download Panoptic." >&2
+    exit 1
 fi
 
-# Save the starting directory so we can return to it after each sequence
-START_DIR=$(pwd)
+download() {
+    local output=$1 url=$2
+    echo "Downloading $output"
+    if [[ -s "$output" ]]; then
+        # Older downloads may have been interrupted while writing the final path.
+        "${downloader[@]}" "$output" "$url"
+    else
+        "${downloader[@]}" "$output.part" "$url" && mv -- "$output.part" "$output"
+    fi
+}
 
-echo "Downloading ${#sequences[@]} sequence(s) x ${#nodes[@]} HD camera(s) of CMU Panoptic."
-echo "This is large (several GB of HD video per sequence) and slow; extraction (1_extract.sh) needs ffmpeg."
-
-# ---------------------------------------------------------
-# CHANGE 2: Loop through the sequence list
-# ---------------------------------------------------------
-for datasetName in "${sequences[@]}"
-do
-    echo "======================================================"
-    echo "Processing sequence: $datasetName"
-    echo "======================================================"
-
-    # Ensure we are in the root folder before creating target paths
-    cd "$START_DIR"
-
-    targetDir="./data/panoptic/$datasetName"
-    echo "Downloading data to $targetDir"
-
-    mkdir -p "$targetDir"
-    cd "$targetDir"
-
-    #####################
-    # Download hd videos
-    #####################
-    mkdir -p hdVideos
-    panel=0
-
-    # Loop through the array of nodes
-    for node in "${nodes[@]}"
-    do
-      # Format camera index to two digits (e.g. 1 -> 01)
-      fileName=$(printf "hd_%02d_%02d.mp4" ${panel} ${node})
-      
-      echo "[$datasetName] Downloading $fileName..."
-      
-      # Download and delete if the file is blank/failed
-      cmd=$(printf "$WGET $mO hdVideos/$fileName $endpoint/webdata/dataset/$datasetName/videos/hd_shared_crf20/$fileName || rm -v hdVideos/$fileName")
-      eval $cmd
+status=0
+for sequence in "${sequences[@]}"; do
+    target="./data/panoptic/$sequence"
+    if ! mkdir -p "$target/hdVideos"; then
+        status=1
+        continue
+    fi
+    url="$endpoint/webdata/dataset/$sequence"
+    for node in "${nodes[@]}"; do
+        printf -v video 'hd_00_%02d.mp4' "$node"
+        download "$target/hdVideos/$video" "$url/videos/hd_shared_crf20/$video" || status=1
     done
 
-    #####################
-    # Download calibration
-    #####################
-    echo "[$datasetName] Downloading calibration data..."
-    $WGET $mO calibration_${datasetName}.json $endpoint/webdata/dataset/$datasetName/calibration_${datasetName}.json || rm -v calibration_${datasetName}.json
-
-    #####################
-    # Download 3D Pose
-    #####################
-    # 3D Body Keypoint (Coco19 keypoint definition)
-    if [ ! -f hdPose3d_stage1_coco19.tar ]; then
-        echo "[$datasetName] Downloading 3D Pose (Coco19)..."
-        $WGET $mO hdPose3d_stage1_coco19.tar  $endpoint/webdata/dataset/$datasetName/hdPose3d_stage1_coco19.tar || rm -v hdPose3d_stage1_coco19.tar 
+    calibration="calibration_${sequence}.json"
+    download "$target/$calibration" "$url/$calibration" || status=1
+    archive="hdPose3d_stage1_coco19.tar"
+    if [[ ! -s "$target/$archive" ]]; then
+        download "$target/$archive" "$url/$archive" || status=1
     fi
-
-    echo "Finished $datasetName"
-    echo ""
 done
-
-echo "All sequences processed."
+exit "$status"

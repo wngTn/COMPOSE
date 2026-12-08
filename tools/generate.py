@@ -27,8 +27,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from compose.camera import world_3d_to_img_2d
-from compose.config import PipelineConfig, ResultsLogger, RunManager
-from compose.data import get_image_path, load_dataset
+from compose.config import PipelineConfig, ResultsLogger, RunManager, sequence_slug
+from compose.data import get_frame_cameras, get_image_path, load_dataset
 from compose.cues import build_cues
 from compose.filtering import AnatomicalFilter
 from compose.pipeline import process_frame
@@ -106,7 +106,7 @@ def main():
     )
 
     config = PipelineConfig.from_yaml(args.config, split=args.split, overrides=overrides or None)
-    run_name = args.name if args.name is not None else "_".join(config.sequences)
+    run_name = args.name if args.name is not None else "_".join(map(sequence_slug, config.sequences))
     run = RunManager(base_dir=config.output_dir / config.dataset, name=run_name)
 
     logger = setup_logger(run.run_dir / "pipeline.log")
@@ -173,8 +173,10 @@ def main():
         pose_data.setdefault(seq_name, {})[frame_num] = frame_output
 
         # --- Visualization ---
-        if prediction.shape[0] > 0:
-            img_paths = [get_image_path(config.dataset, config.dataset_path, seq_name, cam, frame) for cam in config.cameras]
+        save_preview = config.save_image_interval > 0 and idx % config.save_image_interval == 0
+        if num_3d_people and (save_preview or config.save_video):
+            cameras = get_frame_cameras(data_batch, config.cameras)
+            img_paths = [get_image_path(config.dataset, config.dataset_path, seq_name, cam, frame_num) for cam in cameras]
             mv_imgs = [cv2.imread(str(p)) for p in img_paths]
             missing = [str(p) for p, im in zip(img_paths, mv_imgs) if im is None]
             if missing:
@@ -182,7 +184,7 @@ def main():
                     f"Could not read {len(missing)} view image(s), e.g. {missing[0]}. "
                     f"Have the dataset images been downloaded and extracted? See the README Data section."
                 )
-            mv_images = np.array(mv_imgs)
+            mv_images = np.array(dataset.prepare_visualization_images(mv_imgs, seq_name, cameras))
 
             cam_params_vec = data_batch["cam_params_vec"].to(device)
             Xw_people_viz = torch.from_numpy(prediction[:, :, :3]).to(device)
@@ -203,6 +205,7 @@ def main():
                 weights_filtered if num_3d_people > 0 else None,
                 num_3d_people,
                 config,
+                skeleton_type=dataset.convention_2d,
             )
 
             add_frame_info_to_image(
@@ -216,7 +219,7 @@ def main():
             if config.save_video and video_manager is not None:
                 video_manager.write_frame(combined_image)
 
-            if (idx % config.save_image_interval) == 0:
+            if save_preview:
                 save_image(combined_image, run.get_image_path(seq_name, frame_num), config.jpeg_quality)
 
     # --- Finalize ---
@@ -242,11 +245,11 @@ def main():
 
     print(f"\nRun complete -> {run.run_dir}")
     print("Next steps:")
-    print(f"  python tools/evaluate.py  --run-dir {run.run_dir}")
+    print(f"  uv run python tools/evaluate.py --run-dir {run.run_dir}")
     if config.dataset == "panoptic":
-        print(f"  python tools/visualize.py --run-dir {run.run_dir} --dataset {config.dataset}")
-    else:
-        print("  (visualize currently supports panoptic only)")
+        print(f"  uv run python tools/visualize.py --run-dir {run.run_dir} --dataset {config.dataset}")
+    elif config.dataset == "ego_humans":
+        print(f"  uv run python tools/evaluate.py --run-dir {run.run_dir} --visualize --vis-interval 128")
 
 
 if __name__ == "__main__":

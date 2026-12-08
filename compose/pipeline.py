@@ -6,7 +6,6 @@ input construction, unmatched-detection discovery).
 """
 
 import logging
-from typing import Dict, Tuple
 
 import numpy as np
 import torch
@@ -14,6 +13,7 @@ import torch
 from compose.camera import world_3d_to_img_2d
 from compose.config import PipelineConfig
 from compose.cues import HyperedgeContext, HyperedgeCue, score_hyperedges
+from compose.data import get_frame_cameras
 from compose.filtering import AnatomicalFilter
 from compose.hypergraph import augment_with_single_view_hyperedges
 from compose.matching import (
@@ -88,7 +88,7 @@ def build_triangulation_inputs(
     hedge_to_person_lut[chosen_hedge_ids] = torch.arange(N_tri, device=device)
 
     hedge_ids_in_inc = global_hedge_inc[1].long()
-    inc_person_full = hedge_to_person_lut[hedge_ids_in_inc]      # (E_inc,)
+    inc_person_full = hedge_to_person_lut[hedge_ids_in_inc]  # (E_inc,)
     chosen_inc_indices = torch.nonzero(inc_person_full >= 0, as_tuple=False).view(-1)
 
     inc_node_ids = global_hedge_inc[0, chosen_inc_indices]
@@ -101,7 +101,7 @@ def build_triangulation_inputs(
 
     # Build match_map with a single CPU transfer
     vn_person_cpu = torch.stack([inc_v, inc_n, inc_person], dim=1).cpu().numpy()
-    solver_match_map: Dict[Tuple[int, int], int] = {}
+    solver_match_map: dict[tuple[int, int], int] = {}
     for row in vn_person_cpu:
         key = (int(row[0]), int(row[1]))
         if key not in solver_match_map:
@@ -193,6 +193,7 @@ def process_frame(
     """
     frame = data_batch["frame"][0]
     seq_name = data_batch["sequence"][0]
+    cameras = get_frame_cameras(data_batch, config.cameras)
 
     cam_params_vec = data_batch["cam_params_vec"].to(device, non_blocking=True)
     node_img = data_batch["keypoints_xys"].to(device, non_blocking=True)  # (B, V, N, J, D)
@@ -229,8 +230,8 @@ def process_frame(
     if hedge_scores.numel() == 0:
         logger.warning(f"Frame {frame.item()}: No hyperedges found, returning empty prediction.")
         empty_pred = np.zeros((0, config.J, 4), dtype=np.float32)
-        empty_labels = build_empty_frame_output(config.cameras, config.J)
-        empty_weights = np.zeros((len(config.cameras), 0, config.J), dtype=np.float32)
+        empty_labels = build_empty_frame_output(cameras, config.J)
+        empty_weights = np.zeros((len(cameras), 0, config.J), dtype=np.float32)
         return empty_pred, empty_labels, {}, {}, empty_weights
 
     # Augment with single-view hyperedges
@@ -265,31 +266,33 @@ def process_frame(
         chosen_mask, _, ilp_info = solve_hyperedge_ilp_single_objective(global_hedge_idx, hedge_scores, config.lam)
     elif config.matching_solver.lower() == "greedy":
         chosen_mask, _, greedy_info = solve_hyperedge_greedy(
-            global_hedge_idx, hedge_scores, config.lam, bvnj_lookup=bvnj_lookup,
+            global_hedge_idx,
+            hedge_scores,
+            config.lam,
+            bvnj_lookup=bvnj_lookup,
         )
     else:
-        raise ValueError(
-            f"Unknown matching_solver='{config.matching_solver}'. "
-            f"Expected one of: 'ilp', 'bp', 'greedy'."
-        )
+        raise ValueError(f"Unknown matching_solver='{config.matching_solver}'. Expected one of: 'ilp', 'bp', 'greedy'.")
 
     chosen_hedge_ids = torch.nonzero(chosen_mask, as_tuple=False).view(-1)
     N_hat = chosen_hedge_ids.numel()
 
     if N_hat == 0:
-        logger.warning(f"Frame {frame.item()}: No hyperedges chosen by {config.matching_solver.upper()}, returning empty prediction.")
+        logger.warning(
+            f"Frame {frame.item()}: No hyperedges chosen by {config.matching_solver.upper()}, returning empty prediction."
+        )
         empty_pred = np.zeros((0, config.J, 4), dtype=np.float32)
-        empty_labels = build_empty_frame_output(config.cameras, config.J)
-        empty_weights = np.zeros((len(config.cameras), 0, config.J), dtype=np.float32)
+        empty_labels = build_empty_frame_output(cameras, config.J)
+        empty_weights = np.zeros((len(cameras), 0, config.J), dtype=np.float32)
         return empty_pred, empty_labels, {}, {}, empty_weights
 
     # Extract per-person beliefs for use as AP certainty score
     if config.matching_solver.lower() == "bp":
-        person_beliefs = bp_info['beliefs'][chosen_hedge_ids]
+        person_beliefs = bp_info["beliefs"][chosen_hedge_ids]
     elif config.matching_solver.lower() == "ilp":
-        person_beliefs = ilp_info['beliefs'][chosen_hedge_ids]
+        person_beliefs = ilp_info["beliefs"][chosen_hedge_ids]
     elif config.matching_solver.lower() == "greedy":
-        person_beliefs = greedy_info['beliefs'][chosen_hedge_ids]
+        person_beliefs = greedy_info["beliefs"][chosen_hedge_ids]
     else:
         person_beliefs = None
 
@@ -369,10 +372,7 @@ def process_frame(
         keypoints_xys = data_batch["keypoints_xys"][0].to(device, non_blocking=True)
         cam_params_vec_single = data_batch["cam_params_vec"][0].to(device, non_blocking=True)
 
-        # Final triangulation reuses the geometric cue's pixel_threshold as the
-        # worst-view-dropout error cap. (The two are conceptually distinct but
-        # numerically tied -- both encode "how much reprojection error is
-        # tolerable" in the same units.)
+        # Worst-view dropout always measures squared pixel reprojection error.
         worst_view_drop_thresh = float(getattr(cues[0], "pixel_threshold", 1024.0))
         triang_xyz_final, triang_s_final = triangulate_final_poses_with_worst_view_dropout(
             keypoints_xys=keypoints_xys,
@@ -450,7 +450,7 @@ def process_frame(
     person_bbox = data_batch["bbox_xywhs"].squeeze(0).cpu().numpy()
 
     frame_output = build_frame_output(
-        config.cameras,
+        cameras,
         all_keypoints_np,
         person_bbox,
         all_matches_final,
@@ -467,5 +467,3 @@ def process_frame(
         hungarian_matches,
         weights_vnj_final.detach().cpu().numpy(),
     )
-
-

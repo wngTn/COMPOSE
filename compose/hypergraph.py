@@ -10,7 +10,7 @@ from itertools import combinations
 
 import torch
 
-from compose.camera import world_3d_to_img_2d
+from compose.camera import camera_to_ray, get_camera_params, pixel_to_camera, world_3d_to_img_2d
 from compose.triangulation import triangulate_midpoint
 
 
@@ -222,19 +222,19 @@ def augment_with_single_view_hyperedges(
 # chance to fire, which OOMs on a 16 GB GPU somewhere around V = 8 with N = 10.
 #
 # ``build_hyper_edges_grown`` instead builds the graph one order at a time:
-# start with the order-2 candidates, score them, drop those above
-# ``pixel_threshold``, then extend each survivor to order 3 by adding one
+# start with the order-2 candidates, score them, drop those above the active
+# pruning threshold, then extend each survivor to order 3 by adding one
 # detection from a new view, score and prune again, and so on up to order V.
 # Memory is bounded by the survivor count at each level rather than by the
 # combinatorial space.
 
 
 def _gather_per_candidate(
-    view_combos: torch.Tensor,    # (G, k) view indices in 0..V-1
-    n_combos: torch.Tensor,        # (G, k) detection indices in 0..N-1
-    node_data_b: torch.Tensor,     # (V, N, J, 3)  [u, v, conf]
-    node_mask_b: torch.Tensor,     # (V, N, J)
-    cam_params_b: torch.Tensor,    # (V, 51)
+    view_combos: torch.Tensor,  # (G, k) view indices in 0..V-1
+    n_combos: torch.Tensor,  # (G, k) detection indices in 0..N-1
+    node_data_b: torch.Tensor,  # (V, N, J, 3)  [u, v, conf]
+    node_mask_b: torch.Tensor,  # (V, N, J)
+    cam_params_b: torch.Tensor,  # (V, 51)
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return (uv, conf, mask, cams) sliced for each candidate's k views.
 
@@ -251,12 +251,35 @@ def _gather_per_candidate(
     return uv, conf, mask, cams
 
 
+def _point_to_ray_errors(
+    uv: torch.Tensor,
+    weights: torch.Tensor,
+    cams: torch.Tensor,
+    points: torch.Tensor,
+    world_to_meter_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return each forward-ray distance and the weighted RMS over views, in metres."""
+    camera_vectors = cams.unsqueeze(-2)
+    directions = camera_to_ray(pixel_to_camera(uv, camera_vectors), camera_vectors, normalize=True)
+    (centers,) = get_camera_params(cams, ["T_c2w"])
+    offset = points.unsqueeze(1) - centers.unsqueeze(-2)
+    depth = (offset * directions).sum(dim=-1, keepdim=True).clamp_min(0)
+    distances = torch.linalg.vector_norm(offset - depth * directions, dim=-1) * world_to_meter_scale
+    valid = (weights > 0) & torch.isfinite(distances)
+    distances = torch.where(valid, distances, 0)
+    weights = torch.where(valid, weights, 0)
+    mean_squared = (weights * distances.square()).sum(dim=1) / weights.sum(dim=1).clamp_min(1e-6)
+    return distances, mean_squared.sqrt()
+
+
 def _score_candidates_per_joint(
-    uv: torch.Tensor,        # (G, k, J, 2)
-    conf: torch.Tensor,      # (G, k, J)
-    mask: torch.Tensor,      # (G, k, J)
-    cams: torch.Tensor,      # (G, k, 51)
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    uv: torch.Tensor,  # (G, k, J, 2)
+    conf: torch.Tensor,  # (G, k, J)
+    mask: torch.Tensor,  # (G, k, J)
+    cams: torch.Tensor,  # (G, k, 51)
+    score_error_space: str,
+    world_to_meter_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Triangulate per-joint and compute per-(view, joint) reprojection error.
 
     A "joint group" is one of the (G, J) combinations of (candidate, joint
@@ -264,8 +287,8 @@ def _score_candidates_per_joint(
     confidence as the weight; views where the joint is invalid contribute zero.
 
     Returns:
-        sqerr: (G, k, J) squared per-view-per-joint reprojection error
-        d_geom_per_joint: (G, J) weighted average reprojection error per joint
+        view_error, joint_error: residuals in the selected score space
+        pixel_error: (G, J) weighted mean squared pixel error for pixel pruning
         weights: (G, k, J) view-joint weights actually used (conf masked by mask)
     """
     G, k, J = mask.shape
@@ -280,7 +303,7 @@ def _score_candidates_per_joint(
     w_flat = weights.permute(1, 0, 2).reshape(k, G * J)
 
     # Triangulate each (g, j) group. Views with zero weight are ignored.
-    Xw, _ = triangulate_midpoint(uv_flat, cams_flat, w_flat)   # (G*J, 4)
+    Xw, _ = triangulate_midpoint(uv_flat, cams_flat, w_flat)  # (G*J, 4)
     Xw_xyz = Xw[..., :3].reshape(G, J, 3)
 
     # Reproject the triangulated points to all k views and measure error.
@@ -288,23 +311,26 @@ def _score_candidates_per_joint(
     # vectorise as batch=G, N=1, J=J, V=k. Output shape is (G, V, N, J, 2).
     X_in = Xw_xyz.unsqueeze(1)  # (G, 1, J, 3) -- treat each candidate as N=1
     uv_pred, valid = world_3d_to_img_2d(X_in, cams)
-    uv_pred = uv_pred.squeeze(2)         # (G, k, J, 2)   was (G, k, 1, J, 2)
-    valid = valid.squeeze(2).squeeze(-1) # (G, k, J)      was (G, k, 1, J, 1)
+    uv_pred = uv_pred.squeeze(2)  # (G, k, J, 2)   was (G, k, 1, J, 2)
+    valid = valid.squeeze(2).squeeze(-1)  # (G, k, J)      was (G, k, 1, J, 1)
 
     sqerr = (uv_pred - uv).pow(2).sum(dim=-1)  # (G, k, J)
-    eff_mask = mask & valid                     # (G, k, J)
-    eff_w = weights * eff_mask                  # zero out invalid
+    eff_mask = mask & valid  # (G, k, J)
+    eff_w = weights * eff_mask  # zero out invalid
 
     # Per-joint geom error: weighted mean across views.
-    w_sum_j = eff_w.sum(dim=1).clamp_min(1e-6)             # (G, J)
+    w_sum_j = eff_w.sum(dim=1).clamp_min(1e-6)  # (G, J)
     d_geom_per_joint = (eff_w * sqerr).sum(dim=1) / w_sum_j  # (G, J)
 
-    return sqerr, d_geom_per_joint, eff_w
+    if score_error_space == "point_to_ray":
+        view_error, joint_error = _point_to_ray_errors(uv, eff_w, cams, Xw_xyz, world_to_meter_scale)
+        return view_error, joint_error, d_geom_per_joint, eff_w
+    return sqerr, d_geom_per_joint, d_geom_per_joint, eff_w
 
 
 def _per_candidate_geom_error(
     d_geom_per_joint: torch.Tensor,  # (G, J)
-    eff_w: torch.Tensor,             # (G, k, J)
+    eff_w: torch.Tensor,  # (G, k, J)
 ) -> torch.Tensor:
     """Average per-joint geometric error across joints with at least 2 views.
 
@@ -319,7 +345,9 @@ def _per_candidate_geom_error(
 
 
 def _initial_candidates(
-    valid_base_per_view: list[torch.Tensor], V: int, device: torch.device,
+    valid_base_per_view: list[torch.Tensor],
+    V: int,
+    device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return order-2 candidates as (view_combos (G, 2), n_combos (G, 2))."""
     view_rows: list[torch.Tensor] = []
@@ -342,8 +370,8 @@ def _initial_candidates(
 
 
 def _extend_one_view(
-    view_combos: torch.Tensor,           # (G, k)
-    n_combos: torch.Tensor,               # (G, k)
+    view_combos: torch.Tensor,  # (G, k)
+    n_combos: torch.Tensor,  # (G, k)
     valid_base_per_view: list[torch.Tensor],
     V: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -358,9 +386,7 @@ def _extend_one_view(
 
     G = view_combos.shape[0]
     if G == 0:
-        return view_combos.new_empty((0, view_combos.shape[1] + 1)), n_combos.new_empty(
-            (0, n_combos.shape[1] + 1)
-        )
+        return view_combos.new_empty((0, view_combos.shape[1] + 1)), n_combos.new_empty((0, n_combos.shape[1] + 1))
 
     # Largest current view index per candidate: anchor for canonical extension.
     last_view = view_combos.max(dim=1).values  # (G,)
@@ -394,48 +420,27 @@ def _extend_one_view(
         new_n_rows.append(ext_n)
 
     if not new_view_rows:
-        return view_combos.new_empty((0, view_combos.shape[1] + 1)), n_combos.new_empty(
-            (0, n_combos.shape[1] + 1)
-        )
+        return view_combos.new_empty((0, view_combos.shape[1] + 1)), n_combos.new_empty((0, n_combos.shape[1] + 1))
     return torch.cat(new_view_rows, dim=0), torch.cat(new_n_rows, dim=0)
 
 
 def build_hyper_edges_grown(
-    node_data: torch.Tensor,    # (B, V, N, J, 3)  [u, v, conf]
-    node_mask: torch.Tensor,    # (B, V, N, J)
-    cam_params: torch.Tensor,   # (B, V, 51)
+    node_data: torch.Tensor,  # (B, V, N, J, 3)  [u, v, conf]
+    node_mask: torch.Tensor,  # (B, V, N, J)
+    cam_params: torch.Tensor,  # (B, V, 51)
     pixel_threshold: float,
     lam: float = 0.01,
     score_joint_indices: list[int] | None = None,
+    score_error_space: str = "pixel",
+    score_threshold: float | None = None,
+    view_normalization: str = "legacy_power",
+    world_to_meter_scale: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Lazy V-partite hyperedge construction with on-the-fly threshold pruning.
-
-    Builds the hypergraph one order at a time, scoring each candidate via
-    per-joint reprojection error and dropping candidates whose mean error
-    exceeds ``pixel_threshold`` before extending. Memory stays bounded by
-    the survivor count at each level instead of by the combinatorial space
-    O(N^V) materialised by ``build_hyper_edges_masked``.
-
-    Args:
-        node_data: per-detection 2D keypoints with confidence, ``(B, V, N, J, 3)``.
-        node_mask: ``(B, V, N, J)`` boolean mask of valid keypoints.
-        cam_params: ``(B, V, 51)`` camera parameter vectors.
-        pixel_threshold: squared-pixel cutoff applied at every level
-            (``-1`` disables pruning, in which case nothing is pruned but
-            growth still happens level by level).
-        lam: bandwidth for the exponential cue ``exp(-lam * d_geom / nu)``.
-        score_joint_indices: which joints contribute to the per-hyperedge
-            score average (``[-1]`` or ``None`` averages over all joints).
-
-    Returns: (matches ``GeometricHyperedgeCue.forward``'s tuple order)
-        hedge_scores:     ``Tensor (H,)`` -- per-hyperedge geometric cue.
-        hedge_inc_scores: ``Tensor (H_inc,)`` -- per-incidence cue.
-        global_hedge_inc: ``LongTensor (2, H_inc)`` -- (compact_node_id, compact_hedge_id) pairs.
-        bvnj_lookup:      ``LongTensor (H_inc, 4)`` -- (b, v, n, j) per incidence.
     """
     B, V, N, J, _ = node_data.shape
     device, dtype = node_data.device, node_data.dtype
-    do_threshold = pixel_threshold >= 0
+    pruning_threshold = pixel_threshold if score_threshold is None else score_threshold
     use_all_joints = score_joint_indices is None or score_joint_indices == [-1]
 
     all_global_hedge_inc: list[torch.Tensor] = []
@@ -454,9 +459,9 @@ def build_hyper_edges_grown(
     hedge_offset = 0
 
     for b in range(B):
-        node_data_b = node_data[b]            # (V, N, J, 3)
-        node_mask_b = node_mask[b]             # (V, N, J)
-        cam_params_b = cam_params[b]            # (V, 51)
+        node_data_b = node_data[b]  # (V, N, J, 3)
+        node_mask_b = node_mask[b]  # (V, N, J)
+        cam_params_b = cam_params[b]  # (V, 51)
 
         if not node_mask_b.any():
             continue
@@ -479,14 +484,15 @@ def build_hyper_edges_grown(
             if view_combos.shape[0] == 0:
                 break
 
-            uv, conf, mask, cams = _gather_per_candidate(
-                view_combos, n_combos, node_data_b, node_mask_b, cam_params_b
+            uv, conf, mask, cams = _gather_per_candidate(view_combos, n_combos, node_data_b, node_mask_b, cam_params_b)
+            view_error, joint_error, pixel_error, eff_w = _score_candidates_per_joint(
+                uv, conf, mask, cams, score_error_space, world_to_meter_scale
             )
-            sqerr, d_geom_per_joint, eff_w = _score_candidates_per_joint(uv, conf, mask, cams)
-            d_geom_per_cand = _per_candidate_geom_error(d_geom_per_joint, eff_w)
+            pruning_error = pixel_error if score_threshold is None else joint_error
+            d_geom_per_cand = _per_candidate_geom_error(pruning_error, eff_w)
 
-            if do_threshold:
-                survivors = (d_geom_per_cand <= pixel_threshold) & torch.isfinite(d_geom_per_cand)
+            if pruning_threshold >= 0:
+                survivors = (d_geom_per_cand <= pruning_threshold) & torch.isfinite(d_geom_per_cand)
             else:
                 survivors = torch.isfinite(d_geom_per_cand)
 
@@ -499,9 +505,9 @@ def build_hyper_edges_grown(
             # Emit incidences and scores for the surviving candidates of this order.
             view_combos_k = view_combos[keep_idx]
             n_combos_k = n_combos[keep_idx]
-            sqerr_k = sqerr[keep_idx]                # (G_k, k, J)
-            eff_w_k = eff_w[keep_idx]                # (G_k, k, J)
-            mask_k = mask[keep_idx]                  # (G_k, k, J)
+            view_error_k = view_error[keep_idx]  # (G_k, k, J)
+            eff_w_k = eff_w[keep_idx]  # (G_k, k, J)
+            mask_k = mask[keep_idx]  # (G_k, k, J)
             G_k = view_combos_k.shape[0]
 
             # Per-incidence: every (candidate, view, joint) where the joint is
@@ -514,19 +520,23 @@ def build_hyper_edges_grown(
 
             inc_pair = torch.stack([node_ids, hedge_ids], dim=0)
             bvnj = torch.stack(
-                [torch.full_like(cand_idx, b), v_idx, n_idx, joint_idx], dim=1,
+                [torch.full_like(cand_idx, b), v_idx, n_idx, joint_idx],
+                dim=1,
             )
 
-            # Per-(view, joint) cue: c_view = exp(-lam * sqerr / nu) * weight.
-            m_eff = (eff_w_k > 0).sum(dim=1)                    # (G_k, J)
-            nu = ((m_eff - 1) ** (V - 1)).clamp_min(1).to(dtype) # (G_k, J)
-            c_view_full = torch.exp(-lam * sqerr_k / nu.unsqueeze(1)) * eff_w_k
+            # Per-(view, joint) cue in the configured score space.
+            m_eff = (eff_w_k > 0).sum(dim=1)  # (G_k, J)
+            if view_normalization == "none":
+                nu = torch.ones_like(m_eff, dtype=dtype)
+            else:
+                nu = ((m_eff - 1) ** (V - 1)).clamp_min(1).to(dtype)
+            c_view_full = torch.exp(-lam * view_error_k / nu.unsqueeze(1)) * eff_w_k
             c_view_full = torch.where(mask_k, c_view_full, torch.zeros_like(c_view_full))
             c_view_inc = c_view_full[cand_idx, view_slot_idx, joint_idx]
 
             # Per-hyperedge cue: average c_all = c_geom_per_joint * avg_conf.
             # Restrict the joint-average to score_joint_indices.
-            geom_score_per_joint = torch.exp(-lam * d_geom_per_joint[keep_idx] / nu)  # (G_k, J)
+            geom_score_per_joint = torch.exp(-lam * joint_error[keep_idx] / nu)  # (G_k, J)
             avg_conf_per_joint = eff_w_k.sum(dim=1) / m_eff.clamp_min(1.0).to(dtype)  # (G_k, J)
             c_all_per_joint = geom_score_per_joint * avg_conf_per_joint
 
@@ -553,7 +563,10 @@ def build_hyper_edges_grown(
             # ---- Extend to order k+1 (only if more views available) ----
             if k < V:
                 view_combos, n_combos = _extend_one_view(
-                    view_combos_k, n_combos_k, valid_base_per_view, V,
+                    view_combos_k,
+                    n_combos_k,
+                    valid_base_per_view,
+                    V,
                 )
             else:
                 view_combos = view_combos.new_empty((0, k + 1))
@@ -573,4 +586,3 @@ def build_hyper_edges_grown(
         torch.cat(all_global_hedge_inc, dim=1),
         torch.cat(all_bvnj_lookup, dim=0),
     )
-

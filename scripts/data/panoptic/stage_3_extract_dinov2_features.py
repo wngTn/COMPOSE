@@ -12,7 +12,7 @@ Output structure::
         "keypoints_xys":  (N, J, 3),
         "bbox_xywhs":     (N, 5),
         "reid_features":  (N, 512),   # passthrough from stage_2 if present
-        "dinov2_features":(N, 768),   # NEW
+        "dinov2_features": (N, 768),
     }}}}}
 """
 

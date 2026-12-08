@@ -10,7 +10,7 @@ This script verifies the camera parameters of a dataset by:
 
 It is driven by the same experiment configs as ``tools/generate.py`` via
 ``--config``, so it works for any configured dataset — the built-in ones
-(panoptic, shelf, campus, mm_or) and your own custom datasets.
+(panoptic, shelf, campus, ego_humans) and your own custom datasets.
 
 Usage:
     # Built-in dataset (shorthand for --config experiments/<dataset>.yaml)
@@ -40,8 +40,8 @@ import torch
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 
 from compose.camera import get_camera_params, world_3d_to_img_2d
-from compose.config import PipelineConfig
-from compose.data import get_image_path, load_dataset
+from compose.config import PipelineConfig, sequence_slug
+from compose.data import get_frame_cameras, get_image_path, load_dataset
 from compose.skeleton import JOINT_CONVENTIONS
 from compose.triangulation import triangulate_midpoint
 from compose.visualization import aggregate_multiview_images
@@ -85,12 +85,14 @@ def get_detection_limbs(dataset_obj, gt_limbs: list[tuple[int, int]]) -> list[tu
 def get_cam_names(cameras: list, dataset_name: str) -> list[str]:
     """Human-readable camera labels, generic over datasets.
 
-    Panoptic cameras are ``(node, panel)`` tuples; others are plain ids.
+    Panoptic cameras use ``(panel, node)`` pairs.
     """
     names = []
     for c in cameras:
         if isinstance(c, (tuple, list)):
             names.append(f"{int(c[0]):02d}_{int(c[1]):02d}")
+        elif isinstance(c, str):
+            names.append(c)
         else:
             names.append(f"Camera{c}")
     return names
@@ -108,7 +110,7 @@ def plot_3d_scene(
     Create a 3D plot showing camera positions and 3D human poses.
 
     Args:
-        gt_poses_3d: (P, J, 3 or 4) ground truth 3D poses [x, y, z, (conf)] in mm
+        gt_poses_3d: (P, J, 3 or 4) ground truth 3D poses [x, y, z, (conf)] in dataset units
         cam_positions: (V, 3) camera center positions in world coordinates
         cam_names: List of camera names for labeling
         output_path: Path to save the plot
@@ -172,21 +174,23 @@ def plot_3d_scene(
         linewidths=1,
     )
 
+    coordinate_unit = "m" if dataset_name == "ego_humans" else "mm"
+    label_offset = 0.1 if coordinate_unit == "m" else 100.0
     # Add camera labels
     for i, name in enumerate(cam_names):
         ax.text(
             cam_positions[i, 0],
             cam_positions[i, 1],
-            cam_positions[i, 2] + 100,
+            cam_positions[i, 2] + label_offset,
             name,
             fontsize=9,
             ha="center",
         )
 
     # Set labels and title
-    ax.set_xlabel("X (mm)", fontsize=12)
-    ax.set_ylabel("Y (mm)", fontsize=12)
-    ax.set_zlabel("Z (mm)", fontsize=12)
+    ax.set_xlabel(f"X ({coordinate_unit})", fontsize=12)
+    ax.set_ylabel(f"Y ({coordinate_unit})", fontsize=12)
+    ax.set_zlabel(f"Z ({coordinate_unit})", fontsize=12)
     ax.set_title(f"3D Scene: Camera Positions and Human Poses ({dataset_name})", fontsize=14, fontweight="bold")
 
     # Add legend
@@ -467,6 +471,7 @@ def verify_camera_params(
     frame_data = dataset.data[frame_idx]
     sequence = frame_data["sequence"]
     frame_num = frame_data["frame"]
+    output_stem = f"{sequence_slug(sequence)}_{frame_num:08d}"
     person_ids = frame_data.get("person_ids")
 
     # Ground truth is optional.
@@ -491,7 +496,7 @@ def verify_camera_params(
     cam_params_vec = data_batch["cam_params_vec"]  # (V, 51)
     keypoints_xys = data_batch["keypoints_xys"]  # (V, N, J, 3)
 
-    cameras = dataset.cameras
+    cameras = get_frame_cameras(data_batch, dataset.cameras)
     cam_names = get_cam_names(cameras, dataset_name)
     V = len(cameras)
 
@@ -504,12 +509,14 @@ def verify_camera_params(
     T_c2w_list = get_camera_params(cam_params_tensor, ["T_c2w"])[0]  # (V, 3)
     cam_positions = T_c2w_list.numpy()
 
-    print("Camera positions (world coordinates, mm):")
+    coordinate_unit = "m" if dataset_name == "ego_humans" else "mm"
+    print(f"Camera positions (world coordinates, {coordinate_unit}):")
     for i, name in enumerate(cam_names):
         print(f"  {name}: {cam_positions[i]}")
 
     # Load images once (shared by all reprojection steps).
     images = load_images(dataset_path, sequence, frame_num, cameras, dataset_name)
+    images = dataset.prepare_visualization_images(images, sequence, cameras)
 
     # =========================================================================
     # Step 1 + 2 (GT only): 3D scene plot and GT reprojection
@@ -517,7 +524,7 @@ def verify_camera_params(
     reproj_2d = None
     if has_gt:
         print("\n[Step 1] Creating 3D scene plot...")
-        plot_3d_output = output_dir / f"{sequence}_{frame_num:08d}_3d_scene.png"
+        plot_3d_output = output_dir / f"{output_stem}_3d_scene.png"
         plot_3d_scene(gt_poses_3d, cam_positions, cam_names, plot_3d_output, limbs, dataset_name)
 
         print("\n[Step 2] Reprojecting GT 3D poses to all views...")
@@ -526,7 +533,7 @@ def verify_camera_params(
         reproj, _ = world_3d_to_img_2d(gt_poses_tensor, cam_params_tensor.unsqueeze(0))
         reproj_2d = reproj.squeeze(0).numpy()  # (V, P, J, 2)
 
-        reproj_output = output_dir / f"{sequence}_{frame_num:08d}_gt_reprojection.jpg"
+        reproj_output = output_dir / f"{output_stem}_gt_reprojection.jpg"
         visualize_reprojection(
             images,
             reproj_2d,
@@ -538,7 +545,7 @@ def verify_camera_params(
     else:
         # No GT: still draw the camera rig on its own so the geometry is visible.
         print("\n[Step 1] Creating 3D camera-rig plot (no GT poses)...")
-        plot_3d_output = output_dir / f"{sequence}_{frame_num:08d}_3d_scene.png"
+        plot_3d_output = output_dir / f"{output_stem}_3d_scene.png"
         plot_3d_scene(np.empty((0, 1, 4)), cam_positions, cam_names, plot_3d_output, limbs, dataset_name)
 
     # =========================================================================
@@ -548,7 +555,6 @@ def verify_camera_params(
 
     detections_2d = keypoints_xys  # (V, N, J_det, 3) where 3 = (x, y, conf)
     N = detections_2d.shape[1]
-    J_det = detections_2d.shape[2]
 
     print(f"2D detections shape: {detections_2d.shape}")
     print(f"Max detections per view: {N}")
@@ -587,7 +593,7 @@ def verify_camera_params(
     reproj, _ = world_3d_to_img_2d(tri_xyz, cam_params_tensor.unsqueeze(0))
     reproj_tri_2d = reproj.squeeze(0).numpy()  # (V, P_tri, J_det, 2)
 
-    tri_output = output_dir / f"{sequence}_{frame_num:08d}_triangulated_reprojection.jpg"
+    tri_output = output_dir / f"{output_stem}_triangulated_reprojection.jpg"
     visualize_reprojection(
         images,
         reproj_tri_2d,
@@ -646,7 +652,7 @@ def verify_camera_params(
         )
         combined = np.vstack([title_img, combined])
 
-        comparison_output = output_dir / f"{sequence}_{frame_num:08d}_comparison.jpg"
+        comparison_output = output_dir / f"{output_stem}_comparison.jpg"
         cv2.imwrite(str(comparison_output), combined, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
         print(f"Saved comparison visualization to {comparison_output}")
 
@@ -674,7 +680,7 @@ def main():
         type=str,
         default=None,
         help="Built-in dataset shorthand for --config experiments/<dataset>.yaml "
-        "(panoptic, shelf, campus, mm_or).",
+        "(panoptic, shelf, campus, ego_humans).",
     )
     parser.add_argument(
         "--split",

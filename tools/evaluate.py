@@ -21,6 +21,8 @@ import torch
 from scipy.optimize import linear_sum_assignment
 
 from compose.camera import world_3d_to_img_2d
+from compose.config import sequence_slug
+from compose.data import get_frame_cameras, get_image_path
 from compose.visualization import (
     add_frame_info_to_image,
     aggregate_multiview_images,
@@ -88,30 +90,19 @@ def load_multiview_images(
     seq_name: str,
     frame_num: int,
     cameras: list,
+    dataset=None,
 ) -> np.ndarray:
     """Load multi-view images for a frame."""
     mv_images = []
     for cam in cameras:
-        if dataset_name == "panoptic":
-            img_path = (
-                dataset_path
-                / seq_name
-                / "hdImgs"
-                / f"{cam[0]:02d}_{cam[1]:02d}"
-                / f"{cam[0]:02d}_{cam[1]:02d}_{frame_num:08d}.jpg"
-            )
-        elif dataset_name == "campus":
-            img_path = dataset_path / f"Camera{cam}" / f"campus4-c{cam}-{frame_num:05d}.png"
-        elif dataset_name == "shelf":
-            img_path = dataset_path / f"Camera{cam}" / f"img_{frame_num:06d}.png"
-        else:
-            raise ValueError(f"Unknown dataset: {dataset_name}")
-
+        img_path = get_image_path(dataset_name, dataset_path, seq_name, cam, frame_num)
         img = cv2.imread(str(img_path))
         if img is None:
             raise FileNotFoundError(f"Image not found: {img_path}")
         mv_images.append(img)
 
+    if dataset is not None:
+        mv_images = dataset.prepare_visualization_images(mv_images, seq_name, cameras)
     return np.array(mv_images)
 
 
@@ -125,7 +116,7 @@ def get_dataset_limbs(dataset_name: str) -> list:
 def hungarian_match_gt_to_pred(
     gt_poses_3d: np.ndarray,  # (N_gt, J, 3)
     pred_poses_3d: np.ndarray,  # (N_pred, J, 3)
-    max_distance: float = 500.0,  # mm
+    max_distance: float = 500.0,  # in the pose coordinate units
 ) -> dict[int, int]:
     """
     Match GT poses to predictions using Hungarian algorithm based on MPJPE.
@@ -143,9 +134,11 @@ def hungarian_match_gt_to_pred(
     # Compute MPJPE cost matrix (N_gt x N_pred)
     cost_matrix = np.zeros((N_gt, N_pred), dtype=np.float32)
     for gt_idx in range(N_gt):
+        gt_pose = gt_poses_3d[gt_idx]
+        visible = gt_pose[:, 3] > 0.1 if gt_pose.shape[-1] == 4 else slice(None)
         for pred_idx in range(N_pred):
-            mpjpe = np.mean(np.linalg.norm(gt_poses_3d[gt_idx][..., :3] - pred_poses_3d[pred_idx][..., :3], axis=-1))
-            cost_matrix[gt_idx, pred_idx] = mpjpe
+            errors = np.linalg.norm(gt_pose[visible, :3] - pred_poses_3d[pred_idx][visible, :3], axis=-1)
+            cost_matrix[gt_idx, pred_idx] = errors.mean() if errors.size else max_distance
 
     # Hungarian algorithm
     gt_indices, pred_indices = linear_sum_assignment(cost_matrix)
@@ -421,6 +414,9 @@ def visualize_frame_with_gt_and_pred(
 
     # Get color palette
     palette_bgr = get_color_palette(max(10, len(gt_person_ids) + 1))
+    # EgoHumans identities are Aria camera names.
+    gt_colors = [palette_bgr[(i if isinstance(pid, str) else int(pid)) % len(palette_bgr)]
+                 for i, pid in enumerate(gt_person_ids)]
     UNMATCHED_COLOR = (255, 255, 255)  # White
 
     device = torch.device("cpu")
@@ -433,9 +429,11 @@ def visualize_frame_with_gt_and_pred(
     gt_valid = None
     if N_gt > 0:
         gt_poses_t = torch.from_numpy(gt_poses_3d).float().to(device)
-        gt_reproj, _ = world_3d_to_img_2d(gt_poses_t, cam_params_t)
+        gt_reproj, visible = world_3d_to_img_2d(gt_poses_t[..., :3], cam_params_t)
         gt_reproj_np = gt_reproj.cpu().numpy()
-        gt_valid = np.ones((N_gt, gt_poses_3d.shape[1]), dtype=bool)
+        gt_valid = visible[..., 0].cpu().numpy()
+        if gt_poses_3d.shape[-1] == 4:
+            gt_valid &= gt_poses_3d[None, ..., 3] > 0.1
 
     # Process prediction poses
     N_pred = pred_poses_3d.shape[0]
@@ -451,27 +449,20 @@ def visualize_frame_with_gt_and_pred(
             pred_converted = pred_poses_t
 
         pred_converted_np = pred_converted.cpu().numpy()
-        J_converted = pred_converted.shape[1]
-
-        pred_reproj, _ = world_3d_to_img_2d(pred_converted[..., :3], cam_params_t)
+        pred_reproj, visible = world_3d_to_img_2d(pred_converted[..., :3], cam_params_t)
         pred_reproj_np = pred_reproj.cpu().numpy()
-        pred_valid = np.ones((N_pred, J_converted), dtype=bool)
+        pred_valid = visible[..., 0].cpu().numpy()
+        if pred_converted_np.shape[-1] == 4:
+            pred_valid &= pred_converted_np[None, ..., 3] > 0
 
     # Hungarian matching
     gt_to_pred_match = {}
     pred_to_gt_match = {}
 
     if N_gt > 0 and N_pred > 0:
-        gt_to_pred_match = hungarian_match_gt_to_pred(gt_poses_3d, pred_converted_np, max_distance=500.0)
+        max_distance = 0.5 if dataset_name == "ego_humans" else 500.0
+        gt_to_pred_match = hungarian_match_gt_to_pred(gt_poses_3d, pred_converted_np, max_distance=max_distance)
         pred_to_gt_match = {v: k for k, v in gt_to_pred_match.items()}
-
-    # Compute metrics
-    metrics = compute_frame_metrics(
-        gt_poses_3d,
-        pred_converted_np if pred_converted_np is not None else np.zeros((0, 14, 3)),
-        gt_person_ids,
-        gt_to_pred_match,
-    )
 
     # Draw on each view
     for v_idx in range(V):
@@ -482,15 +473,14 @@ def visualize_frame_with_gt_and_pred(
             for pred_idx in range(N_pred):
                 if pred_idx in pred_to_gt_match:
                     gt_idx = pred_to_gt_match[pred_idx]
-                    person_id = int(gt_person_ids[gt_idx])
-                    color = palette_bgr[person_id % len(palette_bgr)]
+                    color = gt_colors[gt_idx]
                 else:
                     color = UNMATCHED_COLOR
 
                 draw_skeleton_prediction(
                     img,
                     pred_reproj_np[v_idx, pred_idx],
-                    pred_valid[pred_idx],
+                    pred_valid[v_idx, pred_idx],
                     limbs,
                     color,
                     line_thickness=max(2, line_thickness // 2),
@@ -502,13 +492,13 @@ def visualize_frame_with_gt_and_pred(
         # Draw ground truth
         if N_gt > 0:
             for gt_idx in range(N_gt):
-                person_id = int(gt_person_ids[gt_idx])
-                color = palette_bgr[person_id % len(palette_bgr)]
+                person_id = gt_person_ids[gt_idx]
+                color = gt_colors[gt_idx]
 
                 draw_skeleton_gt(
                     img,
                     gt_reproj_np[v_idx, gt_idx],
-                    gt_valid[gt_idx],
+                    gt_valid[v_idx, gt_idx],
                     limbs,
                     color,
                     line_thickness=line_thickness,
@@ -520,10 +510,12 @@ def visualize_frame_with_gt_and_pred(
     # Aggregate multi-view images
     combined = aggregate_multiview_images(list(output_images))
 
-    # Add metrics panel
-    combined_with_metrics = draw_metrics_panel(combined, metrics, palette_bgr)
-
-    return combined_with_metrics
+    if dataset_name == "ego_humans":
+        return combined  # The PCP panel uses Shelf's limb definitions.
+    metrics = compute_frame_metrics(
+        gt_poses_3d, pred_converted_np if N_pred else np.zeros((0, 14, 3)), gt_person_ids, gt_to_pred_match
+    )
+    return draw_metrics_panel(combined, metrics, palette_bgr)
 
 
 def draw_skeleton_gt(
@@ -682,7 +674,9 @@ def visualize_poses(
 
         # Load images
         try:
-            mv_images = load_multiview_images(dataset_name, dataset_path, seq_name, frame_num, cameras)
+            mv_images = load_multiview_images(
+                dataset_name, dataset_path, seq_name, frame_num, get_frame_cameras(data_item, cameras), dataset
+            )
         except FileNotFoundError as e:
             print(f"Skipping frame {frame_num}: {e}")
             continue
@@ -709,7 +703,7 @@ def visualize_poses(
         add_frame_info_to_image(combined, frame_num, font_scale=2.0, thickness=2)
 
         # Save
-        out_path = output_dir / f"{seq_name}_{frame_num:08d}.jpg"
+        out_path = output_dir / f"{sequence_slug(seq_name)}_{frame_num:08d}.jpg"
         save_image(combined, out_path, jpeg_quality=85)
 
         if idx % 50 == 0:

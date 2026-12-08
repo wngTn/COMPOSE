@@ -1,21 +1,13 @@
-"""Shared dataset base class with generic photometric-feature plumbing.
+"""Detection pickle I/O and shared dataset features.
 
-A "photometric feature" is any per-detection embedding stored in the detections
-pickle as a ``(N, D)`` numpy array next to ``keypoints_xys`` / ``bbox_xywhs``,
-keyed by a string (e.g. ``reid_features``, ``dinov2_features``).
-
-The base class loads any photometric features the caller asks for via
-``photometric_features=[...]``. There is no static list of supported feature
-names: a new feature type works as soon as you (a) extract it into the pkl
-under a new key and (b) add a ``photometric`` cue to the YAML referencing
-that key. The dataset doesn't need code changes.
-
-Per-frame ``__getitem__`` populates ``data_batch[<feature_key>]`` with a
-zero-padded ``(V, N, D)`` tensor for every requested feature key.
+Each photometric cue names an embedding array in the per-camera detections,
+such as ``reid_features``. Datasets load the requested ``(N, D)`` arrays and
+pad them to ``(V, N, D)`` for each frame.
 """
 
 import pickle
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from torch.utils.data import Dataset
@@ -23,13 +15,18 @@ from torch.utils.data import Dataset
 _LFS_POINTER_PREFIX = b"version https://git-lfs"
 
 
-def load_detections_pickle(detections_path: Path) -> dict:
-    """Load a detections pickle, with actionable errors for the common failures.
+def atomic_pickle_dump(data: dict, output_path: Path) -> None:
+    """Replace a detection pickle only after the new data has been serialized."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_path.parent) as temp_dir:
+        temporary_path = Path(temp_dir) / output_path.name
+        with temporary_path.open("wb") as stream:
+            pickle.dump(data, stream, protocol=pickle.HIGHEST_PROTOCOL)
+        temporary_path.replace(output_path)
 
-    Raises a clear message when the file is missing or is an unresolved Git LFS
-    pointer -- the usual first-run mistake, which otherwise surfaces as a cryptic
-    ``UnpicklingError: invalid load key, 'v'``.
-    """
+
+def load_detections_pickle(detections_path: Path) -> dict:
+    """Load detections from a local pickle and report unresolved Git LFS pointers."""
     detections_path = Path(detections_path)
     if not detections_path.exists():
         raise FileNotFoundError(
@@ -84,6 +81,10 @@ class BaseDataset(Dataset):
         super().__init__()
         self.photometric_features: list[str] = list(photometric_features or [])
         self.feature_dims: dict[str, int] = {}  # key -> D, populated by _init_features
+
+    def prepare_visualization_images(self, images: list[np.ndarray], sequence: str, cameras: list) -> list[np.ndarray]:
+        """Return images in the same coordinate system as the 2D detections."""
+        return images
 
     def _supports_features(self) -> bool:
         """Override in subclasses that have photometric features extracted."""

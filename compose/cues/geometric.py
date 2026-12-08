@@ -4,24 +4,15 @@ Builds the V-partite hypergraph from per-frame detections and scores each
 hyperedge by a multi-view geometric consistency measure. Supports four
 score types:
 
-* ``reprojection`` (default) -- uses the hierarchical / "grown"
-  construction: triangulate per-joint, prune by squared-pixel reprojection
-  threshold, repeat at every order. Memory-bounded by survivor count.
-* ``epipolar``    -- algebraic constraint ``|x_b^T E x_a|`` per view pair
-  in normalized camera coordinates.
-* ``sampson``     -- pixel-space Sampson distance via the fundamental
-  matrix ``F = K_b^{-T} E K_a^{-1}``.
-* ``trifocal``    -- ``||[x_b]_x (sum_s x_a^s T_s) [x_c]_x||_F^2`` per
-  view triple in normalized coordinates (Sampson fallback for 2-view
-  groups).
-
-For ``reprojection`` the cue uses the hierarchical grower directly. For the
-other score types it falls back to the enumerate-then-prune path
-(``GeometricHyperedgeCue`` in :mod:`compose.cues._impl`), which is fine for
-ablation runs at small V where the combinatorial cost is manageable.
+* ``reprojection`` (default) 
+* ``epipolar``
+* ``sampson``
+* ``trifocal``
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 
@@ -47,6 +38,10 @@ class GeometricCue:
         lam: float = 0.01,
         pixel_threshold: float = 1024.0,
         score_joint_indices: list[int] | None = None,
+        score_error_space: str = "pixel",
+        score_threshold: float | None = None,
+        view_normalization: str = "legacy_power",
+        world_to_meter_scale: float = 1.0,
         contribute_score: bool = True,
     ):
         if score_type not in _VALID_SCORE_TYPES:
@@ -61,6 +56,20 @@ class GeometricCue:
         self.lam = lam
         self.pixel_threshold = pixel_threshold
         self.score_joint_indices = score_joint_indices
+        if score_error_space not in ("pixel", "point_to_ray"):
+            raise ValueError(f"Unknown geometric score error space: {score_error_space!r}")
+        if view_normalization not in ("legacy_power", "none"):
+            raise ValueError(f"Unknown view normalization: {view_normalization!r}")
+        if score_threshold is not None and not math.isfinite(score_threshold):
+            raise ValueError("score_threshold must be finite")
+        if not math.isfinite(world_to_meter_scale) or world_to_meter_scale <= 0:
+            raise ValueError("world_to_meter_scale must be positive and finite")
+        if score_type != "reprojection" and (score_error_space != "pixel" or score_threshold is not None):
+            raise ValueError("Metric scoring and score_threshold require score_type=reprojection")
+        self.score_error_space = score_error_space
+        self.score_threshold = score_threshold
+        self.view_normalization = view_normalization
+        self.world_to_meter_scale = world_to_meter_scale
         self.contribute_score = contribute_score
 
         # Built lazily so we can move modules to device after construction.
@@ -80,6 +89,10 @@ class GeometricCue:
             lam=params.pop("lam", 0.01),
             pixel_threshold=params.pop("pixel_threshold", 1024.0),
             score_joint_indices=params.pop("score_joint_indices", None),
+            score_error_space=params.pop("score_error_space", "pixel"),
+            score_threshold=params.pop("score_threshold", None),
+            view_normalization=params.pop("view_normalization", "legacy_power"),
+            world_to_meter_scale=params.pop("world_to_meter_scale", 1.0),
         )
         if params:
             raise ValueError(f"geometric cue '{spec.name}': unknown params {sorted(params)}")
@@ -119,6 +132,10 @@ class GeometricCue:
             pixel_threshold=self.pixel_threshold,
             lam=self.lam,
             score_joint_indices=self.score_joint_indices,
+            score_error_space=self.score_error_space,
+            score_threshold=self.score_threshold,
+            view_normalization=self.view_normalization,
+            world_to_meter_scale=self.world_to_meter_scale,
         )
         if not self.contribute_score and hedge_scores.numel() > 0:
             hedge_scores = torch.ones_like(hedge_scores)
